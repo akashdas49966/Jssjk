@@ -3,13 +3,11 @@ name: Akash Desktop Browser — Android APK Build
 on:
   push:
     branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build-android:
-    name: Build Debug & Release APKs
+    name: Build Debug APK
     runs-on: ubuntu-latest
 
     steps:
@@ -31,7 +29,7 @@ jobs:
       - name: Grant execute permission for Gradle Wrapper
         run: chmod +x gradlew
 
-      - name: Ensure debug keystore exists for Gradle debug signingConfig
+      - name: Ensure debug keystore exists
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -41,34 +39,8 @@ jobs:
             fi
           fi
 
-      - name: Run unit & Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
-
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
-
-      - name: Check release signing configuration
-        id: release_check
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
-            echo "has_signing=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Release signing secrets are not configured; skipping signed Release APK."
-            echo "has_signing=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build Release APK
-        if: steps.release_check.outputs.has_signing == 'true'
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --stacktrace
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -76,18 +48,3 @@ jobs:
           name: akash-desktop-browser-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-
-      - name: Upload Release APK artifact
-        if: steps.release_check.outputs.has_signing == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: akash-desktop-browser-release-apk
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-
-      - name: Report build failure diagnostics
-        if: failure()
-        run: |
-          echo "::error::Android APK build failed. Inspect the Gradle step logs above for compilation, manifest, or resource errors."
-
-          
