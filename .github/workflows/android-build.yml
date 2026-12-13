@@ -24,13 +24,10 @@ jobs:
           cache: gradle
 
       - name: Set up Android SDK
-                    - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools'
+
       - name: Grant execute permission for Gradle Wrapper
         run: chmod +x gradlew
 
@@ -40,9 +37,9 @@ jobs:
             if [ -f debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
             else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
+              keytool -genkeypair -v -keystore debug.keystore \\
+                -storepass android -alias androiddebugkey -keypass android \\
+                -keyalg RSA -keysize 2048 -validity 10000 \\
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
@@ -64,7 +61,7 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
             echo "has_signing=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Release signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not configured; skipping signed Release APK."
+            echo "Release signing secrets are not configured; skipping signed Release APK."
             echo "has_signing=false" >> "$GITHUB_OUTPUT"
           fi
 
