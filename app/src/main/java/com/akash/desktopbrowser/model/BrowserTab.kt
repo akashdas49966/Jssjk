@@ -1,0 +1,89 @@
+package com.akash.desktopbrowser.model
+
+import java.util.UUID
+
+object BrowserConstants {
+    const val APP_NAME = "AKASH Desktop Browser"
+    const val APP_VERSION = "1.0.0"
+    const val HOME_URL = "about:home"
+    const val DESKTOP_USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+}
+
+enum class SearchEngine(
+    val id: String,
+    val displayName: String,
+    val searchUrlTemplate: String,
+    val suggestUrlTemplate: String
+) {
+    GOOGLE(
+        id = "google",
+        displayName = "Google",
+        searchUrlTemplate = "https://www.google.com/search?q=%s",
+        suggestUrlTemplate = "https://suggestqueries.google.com/complete/search?client=firefox&q=%s"
+    ),
+    DUCKDUCKGO(
+        id = "duckduckgo",
+        displayName = "DuckDuckGo",
+        searchUrlTemplate = "https://duckduckgo.com/?q=%s",
+        suggestUrlTemplate = "https://duckduckgo.com/ac/?q=%s&type=list"
+    ),
+    BING(
+        id = "bing",
+        displayName = "Bing",
+        searchUrlTemplate = "https://www.bing.com/search?q=%s",
+        suggestUrlTemplate = "https://api.bing.com/osjson.aspx?query=%s"
+    ),
+    BRAVE(
+        id = "brave",
+        displayName = "Brave Search",
+        searchUrlTemplate = "https://search.brave.com/search?q=%s",
+        suggestUrlTemplate = "https://search.brave.com/api/suggest?q=%s"
+    ),
+    ECOSIA(
+        id = "ecosia",
+        displayName = "Ecosia",
+        searchUrlTemplate = "https://www.ecosia.org/search?q=%s",
+        suggestUrlTemplate = "https://ac.ecosia.org/?q=%s"
+    );
+
+    companion object {
+        fun fromId(id: String?): SearchEngine =
+            entries.firstOrNull { it.id == id } ?: GOOGLE
+    }
+}
+
+enum class HomepageBackground(
+    val id: String,
+    val label: String,
+    val colorHex: Long,
+    val isDark: Boolean
+) {
+    CLEAN_WHITE("white", "Clean White", 0xFFFFFFFF, false),
+    SOFT_SLATE("slate", "Soft Slate", 0xFFF4F6F9, false),
+    WARM_PAPER("warm", "Warm Paper", 0xFFFAF7F2, false),
+    SKY_MIST("sky", "Sky Mist", 0xFFEFF5FB, false),
+    CHARCOAL_DARK("charcoal", "Charcoal Dark", 0xFF1F2227, true),
+    CUSTOM_IMAGE("custom_image", "Custom Image URL", 0xFFFFFFFF, false);
+
+    companion object {
+        fun fromId(id: String?): HomepageBackground =
+            entries.firstOrNull { it.id == id } ?: CLEAN_WHITE
+    }
+}
+
+data class BrowserTab(
+    val id: String = UUID.randomUUID().toString(),
+    val url: String = BrowserConstants.HOME_URL,
+    val title: String = "New Tab",
+    val isIncognito: Boolean = false,
+    val isDesktopMode: Boolean = true,
+    val isLoading: Boolean = false,
+    val progress: Int = 0,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val errorMessage: String? = null,
+    val sslErrorMessage: String? = null,
+    val zoomPercent: Int = 100,
+    val sortOrder: Int = 0
+)
