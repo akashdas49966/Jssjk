@@ -1,6 +1,7 @@
 package com.akash.desktopbrowser.viewmodel
 
 import android.app.Application
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.View
@@ -10,15 +11,28 @@ import android.webkit.WebView
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
+import com.akash.desktopbrowser.adblock.AdBlockFilterUpdateWorker
+import com.akash.desktopbrowser.adblock.AdBlockManager
+import com.akash.desktopbrowser.adblock.TabAdBlockStats
 import com.akash.desktopbrowser.data.ApkActionResult
 import com.akash.desktopbrowser.data.BrowserRepository
 import com.akash.desktopbrowser.data.BuildLogEntry
 import com.akash.desktopbrowser.data.BuildLogLevel
+import com.akash.desktopbrowser.data.CustomSearchValidation
+import com.akash.desktopbrowser.data.FilterListEntity
+import com.akash.desktopbrowser.data.InstalledAddonEntity
 import com.akash.desktopbrowser.data.ProjectExportRepository
 import com.akash.desktopbrowser.data.ProjectFileEntry
+import com.akash.desktopbrowser.data.SiteControlEntity
+import com.akash.desktopbrowser.data.UserscriptEntity
 import com.akash.desktopbrowser.data.ValidationReport
 import com.akash.desktopbrowser.engine.BrowserWebViewPool
+import com.akash.desktopbrowser.engine.GeckoViewEngine
 import com.akash.desktopbrowser.engine.WebEngineCallbacks
+import com.akash.desktopbrowser.extension.ExtensionManager
+import com.akash.desktopbrowser.extension.FirefoxAddonCatalogItem
+import com.akash.desktopbrowser.extension.PendingUserscriptInstall
 import com.akash.desktopbrowser.manager.BookmarkManager
 import com.akash.desktopbrowser.manager.BrowserDownloadManager
 import com.akash.desktopbrowser.manager.BrowserTabManager
@@ -27,6 +41,7 @@ import com.akash.desktopbrowser.manager.IncognitoManager
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BookmarkItem
 import com.akash.desktopbrowser.model.BrowserConstants
+import com.akash.desktopbrowser.model.BrowserEngineType
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.BrowserTab
 import com.akash.desktopbrowser.model.DownloadItem
@@ -35,6 +50,7 @@ import com.akash.desktopbrowser.model.HomepageBackground
 import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.model.ShortcutItem
 import com.akash.desktopbrowser.model.SuggestionItem
+import com.akash.desktopbrowser.model.WebsiteDarkMode
 import com.akash.desktopbrowser.navigation.NavigationController
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -56,6 +72,9 @@ enum class BrowserModal {
     HISTORY,
     DOWNLOADS,
     SETTINGS,
+    EXTENSIONS,
+    SITE_CONTROLS,
+    CLOSE_CONFIRM,
     TAB_SEARCH,
     ADD_SHORTCUT,
     EDIT_BOOKMARK,
@@ -96,6 +115,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val historyManager = HistoryManager(repository)
     private val downloadManager = BrowserDownloadManager(application, repository)
     private val incognitoManager = IncognitoManager()
+    val adBlockManager = AdBlockManager(application)
+    val extensionManager = ExtensionManager(application)
+    private val windowHelper = WindowControlsStateHelper()
 
     val settings: StateFlow<BrowserSettings> = repository.settingsFlow.stateIn(
         viewModelScope,
@@ -114,6 +136,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val bookmarks = bookmarkManager.bookmarksFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val history = historyManager.historyFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val shortcuts = repository.shortcutsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val siteControls: StateFlow<List<SiteControlEntity>> =
+        repository.siteControlsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val userscripts: StateFlow<List<UserscriptEntity>> =
+        extensionManager.userscriptsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val installedAddons: StateFlow<List<InstalledAddonEntity>> =
+        extensionManager.installedAddonsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val filterLists: StateFlow<List<FilterListEntity>> =
+        repository.filterListsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val adBlockTabStats: StateFlow<Map<String, TabAdBlockStats>> = adBlockManager.tabStats
+    val isUpdatingFilters: StateFlow<Boolean> = adBlockManager.isUpdatingFilters
+    val loadedFilterRuleCount: StateFlow<Int> = adBlockManager.loadedRuleCount
 
     private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
     val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
@@ -142,11 +180,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
-    private val _isWindowMinimized = MutableStateFlow(false)
-    val isWindowMinimized: StateFlow<Boolean> = _isWindowMinimized.asStateFlow()
+    private val _windowControls = MutableStateFlow(WindowControlsUiState())
+    val windowControls: StateFlow<WindowControlsUiState> = _windowControls.asStateFlow()
 
     private val _isWindowMaximized = MutableStateFlow(false)
     val isWindowMaximized: StateFlow<Boolean> = _isWindowMaximized.asStateFlow()
+
+    private val _addressFocusTick = MutableStateFlow(0)
+    val addressFocusTick: StateFlow<Int> = _addressFocusTick.asStateFlow()
+
+    private val _pendingUserscriptInstall = MutableStateFlow<PendingUserscriptInstall?>(null)
+    val pendingUserscriptInstall: StateFlow<PendingUserscriptInstall?> = _pendingUserscriptInstall.asStateFlow()
+
+    private val _editingUserscript = MutableStateFlow<UserscriptEntity?>(null)
+    val editingUserscript: StateFlow<UserscriptEntity?> = _editingUserscript.asStateFlow()
+
+    private val _pendingAddonInstall = MutableStateFlow<FirefoxAddonCatalogItem?>(null)
+    val pendingAddonInstall: StateFlow<FirefoxAddonCatalogItem?> = _pendingAddonInstall.asStateFlow()
+
+    private val _amoAddons = MutableStateFlow<List<FirefoxAddonCatalogItem>>(extensionManager.getCuratedFirefoxAddons())
+    val amoAddons: StateFlow<List<FirefoxAddonCatalogItem>> = _amoAddons.asStateFlow()
+
+    private val _isSearchingAddons = MutableStateFlow(false)
+    val isSearchingAddons: StateFlow<Boolean> = _isSearchingAddons.asStateFlow()
 
     private val _studioState = MutableStateFlow(ProjectStudioState())
     val studioState: StateFlow<ProjectStudioState> = _studioState.asStateFlow()
@@ -159,6 +215,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var suggestJob: Job? = null
     private var lastLoadedCustomBgUrl: String = ""
 
+    @Volatile
+    private var isActivityForeground: Boolean = true
+
+    private val rendererMessages by lazy {
+        val app = getApplication<Application>()
+        RendererTerminationMessages(
+            crashedMessage = app.getString(R.string.renderer_crashed_msg),
+            oomKilledMessage = app.getString(R.string.renderer_killed_oom_msg),
+            crashLoopMessage = app.getString(R.string.renderer_crash_loop_msg)
+        )
+    }
+
     private val webCallbacks = object : WebEngineCallbacks {
         override fun onPageStarted(tabId: String, url: String) {
             tabManager.updateTab(tabId) {
@@ -167,7 +235,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     isLoading = true,
                     progress = 15,
                     errorMessage = null,
-                    sslErrorMessage = null
+                    sslErrorMessage = null,
+                    isRendererUnresponsive = false,
+                    rendererTerminatedMessage = null,
+                    pendingRendererRecovery = false
                 )
             }
             if (tabId == activeTabId.value) {
@@ -177,11 +248,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         override fun onPageFinished(tabId: String, url: String, title: String) {
             tabManager.updateTab(tabId) {
-                it.copy(
-                    url = url,
-                    title = title.ifBlank { url },
-                    isLoading = false,
-                    progress = 100
+                RendererRecoveryStateHelper.onPageFinishedSuccessfully(
+                    it.copy(
+                        url = url,
+                        title = title.ifBlank { url },
+                        isLoading = false,
+                        progress = 100
+                    )
                 )
             }
             if (tabId == activeTabId.value) {
@@ -226,6 +299,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
+        override fun onRendererTerminated(tabId: String, didCrash: Boolean) {
+            tabManager.updateTab(tabId) { current ->
+                RendererRecoveryStateHelper.onRendererTerminated(
+                    tab = current,
+                    didCrash = didCrash,
+                    isActivityForeground = isActivityForeground,
+                    messages = rendererMessages
+                )
+            }
+        }
+
+        override fun onRendererResponsiveStateChanged(tabId: String, isUnresponsive: Boolean) {
+            tabManager.updateTab(tabId) { current ->
+                RendererRecoveryStateHelper.onRendererResponsiveChanged(current, isUnresponsive)
+            }
+        }
+
         override fun onDownloadRequested(
             url: String,
             userAgent: String,
@@ -248,6 +338,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             openNewTab(url = url, isIncognito = isIncognito)
         }
 
+        override fun onPopupBlocked(tabId: String) {
+            _toastMessage.value = "Blocked unrequested pop-up window"
+        }
+
+        override fun onRedirectBlocked(tabId: String, targetUrl: String) {
+            _toastMessage.value = "Blocked forced background redirect"
+        }
+
+        override fun onUserscriptUrlDetected(url: String) {
+            installUserscriptFromUrl(url)
+        }
+
         override fun onShowFileChooser(
             filePathCallback: ValueCallback<Array<Uri>>,
             fileChooserParams: WebChromeClient.FileChooserParams?
@@ -264,14 +366,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    val webViewPool = BrowserWebViewPool(application, incognitoManager, webCallbacks)
+    val webViewPool = BrowserWebViewPool(
+        context = application,
+        incognitoManager = incognitoManager,
+        adBlockManager = adBlockManager,
+        extensionManager = extensionManager,
+        callbacks = webCallbacks
+    )
 
     init {
         appendStudioLog(BuildLogLevel.INFO, "AKASH Desktop Browser initialized; bundled project export archive ready.")
+        AdBlockFilterUpdateWorker.schedulePeriodic(application)
 
         viewModelScope.launch {
             repository.seedDefaultsIfNeeded()
             val initialSettings = repository.settingsFlow.first()
+            _windowControls.value = _windowControls.value.copy(
+                isCompactLayout = initialSettings.isCompactWindowLayout
+            )
             val (savedTabs, activeId) = repository.loadSavedTabs()
             tabManager.restoreTabs(
                 savedTabs = savedTabs,
@@ -283,8 +395,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         viewModelScope.launch {
-            settings.collect { current ->
-                webViewPool.updateGlobalSettings(current)
+            combine(settings, siteControls, activeTab) { current, controls, tab ->
+                Triple(current, controls, tab)
+            }.collect { (current, controls, tab) ->
+                val uiMode = getApplication<Application>().resources.configuration.uiMode and
+                    Configuration.UI_MODE_NIGHT_MASK
+                val isSystemDark = uiMode == Configuration.UI_MODE_NIGHT_YES
+                val isAppDark = WindowControlsStateHelper.isEffectiveDarkTheme(
+                    settings = current,
+                    isSystemDark = isSystemDark,
+                    isIncognito = tab?.isIncognito == true
+                )
+                val darkMap = controls.associate { it.host.lowercase() to it.darkModeOverride }
+                webViewPool.updateGlobalSettings(current, isAppDark, darkMap)
+
                 if (current.homepageBackground == HomepageBackground.CUSTOM_IMAGE &&
                     current.customBackgroundUrl.isNotBlank() &&
                     current.customBackgroundUrl != lastLoadedCustomBgUrl
@@ -327,6 +451,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tabManager.selectTab(tabId)
         _showSuggestions.value = false
         syncAddressToActiveTab()
+        val selected = tabs.value.firstOrNull { it.id == tabId }
+        if (selected != null &&
+            selected.pendingRendererRecovery &&
+            selected.consecutiveRendererCrashes < RendererRecoveryStateHelper.MAX_CONSECUTIVE_AUTO_CRASHES &&
+            isActivityForeground
+        ) {
+            reloadRecoveredTab(selected.id)
+        }
         viewModelScope.launch { persistSession() }
     }
 
@@ -362,6 +494,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { persistSession() }
     }
 
+    fun closeAllTabs() {
+        val allIds = tabs.value.map { it.id }
+        allIds.forEach { id ->
+            val currentSettings = settings.value
+            val (closing, remainingIncognito) = tabManager.closeTab(
+                tabId = id,
+                desktopDefault = currentSettings.desktopModeDefault,
+                zoomPercent = currentSettings.defaultZoomPercent
+            )
+            if (closing != null) {
+                webViewPool.destroyTab(closing.id, closing.isIncognito, remainingIncognito)
+                _favicons.value = _favicons.value - closing.id
+            }
+        }
+        syncAddressToActiveTab()
+        viewModelScope.launch { persistSession() }
+    }
+
     fun onAddressInputChanged(input: String) {
         _addressInput.value = input
         val trimmed = input.trim()
@@ -370,12 +520,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _showSuggestions.value = false
             return
         }
+        val isIncognito = activeTab.value?.isIncognito == true
         suggestJob?.cancel()
+        if (isIncognito) {
+            _suggestions.value = emptyList()
+            _showSuggestions.value = false
+            return
+        }
         suggestJob = viewModelScope.launch {
-            delay(180L)
+            delay(250L)
             val list = repository.fetchSearchSuggestions(
                 query = trimmed,
                 engine = settings.value.searchEngine,
+                isIncognito = false,
                 bookmarks = bookmarks.value,
                 history = history.value
             )
@@ -390,18 +547,46 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun navigateFromAddressBar(rawInput: String) {
         _showSuggestions.value = false
-        val target = NavigationController.resolveInputToUrl(rawInput, settings.value.searchEngine)
+        val target = NavigationController.resolveInputToUrl(rawInput, settings.value)
         navigateToUrl(target)
+    }
+
+    fun searchSelectedText(selectedText: String) {
+        val trimmed = selectedText.trim()
+        if (trimmed.isEmpty()) return
+        val searchUrl = NavigationController.buildQuerySearchUrl(
+            query = trimmed,
+            engine = settings.value.searchEngine,
+            customSearchUrlTemplate = settings.value.customSearchUrlTemplate
+        )
+        openNewTab(url = searchUrl, isIncognito = activeTab.value?.isIncognito == true)
+    }
+
+    fun searchCurrentWebViewSelection() {
+        val tab = activeTab.value ?: return
+        webViewPool.evaluateInTab(tab.id, "(window.getSelection() || '').toString()") { raw ->
+            val unquoted = raw?.trim()?.removeSurrounding("\"")?.replace("\\n", " ")?.trim().orEmpty()
+            if (unquoted.isNotBlank() && unquoted != "null") {
+                searchSelectedText(unquoted)
+            }
+        }
     }
 
     fun navigateToUrl(url: String) {
         _showSuggestions.value = false
+        if (extensionManager.isUserscriptUrl(url)) {
+            installUserscriptFromUrl(url)
+            return
+        }
         val tab = activeTab.value ?: return
         tabManager.updateTab(tab.id) {
             it.copy(
                 url = url,
                 errorMessage = null,
-                sslErrorMessage = null
+                sslErrorMessage = null,
+                isRendererUnresponsive = false,
+                rendererTerminatedMessage = null,
+                pendingRendererRecovery = false
             )
         }
         _addressInput.value = if (url == BrowserConstants.HOME_URL) "" else url
@@ -529,7 +714,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveShortcut(title: String, url: String) {
-        val cleanUrl = NavigationController.resolveInputToUrl(url, settings.value.searchEngine)
+        val cleanUrl = NavigationController.resolveInputToUrl(url, settings.value)
         viewModelScope.launch {
             repository.saveShortcut(
                 ShortcutItem(
@@ -577,10 +762,233 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repository.updateSettings(next) }
     }
 
-    fun setSearchEngine(engine: SearchEngine) = updateSettings { it.copy(searchEngine = engine) }
+    fun validateCustomSearchTemplate(template: String): CustomSearchValidation =
+        repository.searchEngineRepository.validateCustomTemplate(template)
+
+    fun setBrowserEngine(engineType: BrowserEngineType) {
+        updateSettings { it.copy(browserEngineType = engineType) }
+        if (engineType == BrowserEngineType.GECKOVIEW) {
+            GeckoViewEngine { msg -> _toastMessage.value = msg }.loadUrl(BrowserConstants.HOME_URL)
+        } else {
+            _toastMessage.value = "Switched to System WebView engine"
+        }
+    }
+
+    // --- Phase 2 Ad Blocker actions ---
+
+    fun updateAdBlockFiltersNow() {
+        viewModelScope.launch {
+            val res = adBlockManager.refreshAllFilterLists()
+            res.onSuccess { count ->
+                _toastMessage.value = "Updated filter lists ($count active rules)"
+            }.onFailure { err ->
+                _toastMessage.value = "Filter update failed: ${err.message ?: "Network error"}"
+            }
+        }
+    }
+
+    fun updateCustomAdBlockRules(rulesText: String) {
+        updateSettings { it.copy(customAdBlockRules = rulesText) }
+        viewModelScope.launch {
+            adBlockManager.reloadCustomRules(rulesText)
+            _toastMessage.value = "Custom ad-block rules applied"
+        }
+    }
+
+    fun setSiteAdBlockEnabled(host: String, enabled: Boolean) {
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            repository.setSiteAdBlockEnabled(host, enabled)
+            _toastMessage.value = if (enabled) {
+                "Ads blocked on $host"
+            } else {
+                "Ads allowed on $host"
+            }
+            activeTab.value?.let { tab ->
+                if (tab.url != BrowserConstants.HOME_URL) {
+                    webViewPool.findWebView(tab.id)?.reload()
+                }
+            }
+        }
+    }
+
+    fun setSiteDarkModeOverride(host: String, mode: String) {
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            repository.setSiteDarkModeOverride(host, mode)
+            _toastMessage.value = "Site theme set to $mode for $host"
+            activeTab.value?.let { tab ->
+                if (tab.url != BrowserConstants.HOME_URL) {
+                    webViewPool.findWebView(tab.id)?.reload()
+                }
+            }
+        }
+    }
+
+    // --- Phase 3 Extensions & Userscripts ---
+
+    fun installUserscriptFromUrl(url: String) {
+        viewModelScope.launch {
+            val res = extensionManager.fetchUserscriptFromUrl(url)
+            res.onSuccess { pending ->
+                _pendingUserscriptInstall.value = pending
+                _activeModal.value = BrowserModal.EXTENSIONS
+            }.onFailure { err ->
+                _toastMessage.value = "Userscript load failed: ${err.message ?: "Error"}"
+            }
+        }
+    }
+
+    fun installUserscriptFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = extensionManager.readUserscriptFromUri(uri)
+            res.onSuccess { pending ->
+                _pendingUserscriptInstall.value = pending
+                _activeModal.value = BrowserModal.EXTENSIONS
+            }.onFailure { err ->
+                _toastMessage.value = "Userscript file error: ${err.message ?: "Error"}"
+            }
+        }
+    }
+
+    fun prepareUserscriptFromCode(code: String) {
+        if (code.isBlank()) return
+        _pendingUserscriptInstall.value = extensionManager.prepareUserscriptFromCode(code)
+    }
+
+    fun confirmInstallUserscript() {
+        val pending = _pendingUserscriptInstall.value ?: return
+        viewModelScope.launch {
+            val saved = extensionManager.installUserscript(pending)
+            _pendingUserscriptInstall.value = null
+            _toastMessage.value = "Installed userscript: ${saved.name}"
+        }
+    }
+
+    fun dismissPendingUserscript() {
+        _pendingUserscriptInstall.value = null
+    }
+
+    fun openEditUserscript(script: UserscriptEntity?) {
+        _editingUserscript.value = script
+    }
+
+    fun saveEditedUserscript(script: UserscriptEntity, newSource: String) {
+        viewModelScope.launch {
+            val pending = extensionManager.prepareUserscriptFromCode(newSource)
+            extensionManager.installUserscript(pending, existingId = script.id)
+            _editingUserscript.value = null
+            _toastMessage.value = "Saved changes to ${pending.metadata.name}"
+        }
+    }
+
+    fun toggleUserscriptEnabled(script: UserscriptEntity, enabled: Boolean) {
+        viewModelScope.launch {
+            extensionManager.setUserscriptEnabled(script, enabled)
+        }
+    }
+
+    fun deleteUserscript(id: String) {
+        viewModelScope.launch {
+            extensionManager.deleteUserscript(id)
+            _toastMessage.value = "Userscript removed"
+        }
+    }
+
+    fun checkForUserscriptUpdates() {
+        viewModelScope.launch {
+            val res = extensionManager.checkForUserscriptUpdates()
+            res.onSuccess { updated ->
+                _toastMessage.value = if (updated > 0) {
+                    "Updated $updated userscript(s)"
+                } else {
+                    "All userscripts are up to date"
+                }
+            }.onFailure {
+                _toastMessage.value = "Userscript update check failed"
+            }
+        }
+    }
+
+    fun searchFirefoxAddons(query: String) {
+        viewModelScope.launch {
+            _isSearchingAddons.value = true
+            extensionManager.searchMozillaAddons(query)
+                .onSuccess { list -> _amoAddons.value = list }
+                .onFailure { _toastMessage.value = "Unable to search Mozilla Add-ons right now" }
+            _isSearchingAddons.value = false
+        }
+    }
+
+    fun requestInstallAddon(item: FirefoxAddonCatalogItem) {
+        _pendingAddonInstall.value = item
+    }
+
+    fun confirmInstallAddon() {
+        val pending = _pendingAddonInstall.value ?: return
+        viewModelScope.launch {
+            extensionManager.installFirefoxAddon(pending)
+            _pendingAddonInstall.value = null
+            _toastMessage.value = "Saved add-on ${pending.name} (requires GeckoView runtime for .xpi execution)"
+        }
+    }
+
+    fun dismissPendingAddon() {
+        _pendingAddonInstall.value = null
+    }
+
+    fun toggleAddonEnabled(addon: InstalledAddonEntity, enabled: Boolean) {
+        viewModelScope.launch { extensionManager.setAddonEnabled(addon, enabled) }
+    }
+
+    fun uninstallAddon(id: String) {
+        viewModelScope.launch {
+            extensionManager.uninstallAddon(id)
+            _toastMessage.value = "Add-on removed"
+        }
+    }
+
+    // --- Phase 6 Theme & Window Controls ---
+
+    fun cycleThemeMode() {
+        val next = WindowControlsStateHelper.nextThemeMode(settings.value.themeMode)
+        updateSettings { it.copy(themeMode = next) }
+        _toastMessage.value = "Theme: ${next.label}"
+    }
+
     fun setThemeMode(mode: AppThemeMode) = updateSettings { it.copy(themeMode = mode) }
-    fun setHomepageBackground(bg: HomepageBackground, customUrl: String = settings.value.customBackgroundUrl) {
-        updateSettings { it.copy(homepageBackground = bg, customBackgroundUrl = customUrl) }
+
+    fun setWebsiteDarkMode(mode: WebsiteDarkMode) = updateSettings { it.copy(websiteDarkMode = mode) }
+
+    fun toggleFullscreen() {
+        _windowControls.value = windowHelper.toggleFullscreen(_windowControls.value)
+    }
+
+    fun exitFullscreen() {
+        _windowControls.value = windowHelper.exitFullscreen(_windowControls.value)
+    }
+
+    fun setShowExitFullscreenChip(show: Boolean) {
+        _windowControls.value = _windowControls.value.copy(showExitFullscreenChip = show)
+    }
+
+    fun toggleCompactLayout() {
+        val updated = windowHelper.toggleCompactLayout(_windowControls.value)
+        _windowControls.value = updated
+        updateSettings { it.copy(isCompactWindowLayout = updated.isCompactLayout) }
+        _isWindowMaximized.value = !updated.isCompactLayout
+    }
+
+    fun onSystemWindowMetricsChanged(widthDp: Int, inPip: Boolean) {
+        _windowControls.value = windowHelper.onSystemWindowWidthChanged(
+            current = _windowControls.value,
+            widthDp = widthDp,
+            inPictureInPicture = inPip
+        )
+    }
+
+    fun requestFocusAddressBar() {
+        _addressFocusTick.value += 1
     }
 
     fun openModal(modal: BrowserModal) {
@@ -588,19 +996,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _activeModal.value = modal
         if (modal == BrowserModal.PROJECT_STUDIO && _studioState.value.fileIndex.isEmpty()) {
             previewProjectFiles(openPanel = false)
-        }
-    }
-
-    fun toggleMinimizeWindow() {
-        _isWindowMinimized.value = !_isWindowMinimized.value
-    }
-
-    fun toggleMaximizeWindow() {
-        _isWindowMaximized.value = !_isWindowMaximized.value
-        _toastMessage.value = if (_isWindowMaximized.value) {
-            "Browser window maximized"
-        } else {
-            "Browser window restored"
         }
     }
 
@@ -612,15 +1007,60 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         webViewPool.trimMemory()
     }
 
+    fun warmUpWebView() {
+        webViewPool.warmUpWebViewAsync()
+    }
+
+    fun dismissUnresponsiveWarning(tabId: String) {
+        tabManager.updateTab(tabId) {
+            RendererRecoveryStateHelper.onRendererResponsiveChanged(it, false)
+        }
+    }
+
+    fun reloadRecoveredTab(tabId: String) {
+        val target = tabs.value.firstOrNull { it.id == tabId } ?: return
+        webViewPool.evictTabForRecovery(tabId)
+        if (target.url == BrowserConstants.HOME_URL || target.url.isBlank()) {
+            tabManager.updateTab(tabId) {
+                RendererRecoveryStateHelper.onPageFinishedSuccessfully(it)
+            }
+            return
+        }
+        tabManager.updateTab(tabId) {
+            RendererRecoveryStateHelper.clearForManualReload(it)
+        }
+        webViewPool.findWebView(tabId)?.loadUrl(target.url)
+    }
+
+    fun enableCompatibilityRenderingAndReload(tabId: String?) {
+        val next = settings.value.copy(webViewSoftwareRendering = true)
+        viewModelScope.launch {
+            repository.updateSettings(next)
+            _toastMessage.value = getApplication<Application>().getString(R.string.settings_webview_compat_title) + " enabled"
+            if (tabId != null) {
+                reloadRecoveredTab(tabId)
+            }
+        }
+    }
+
     fun onActivityPaused() {
+        isActivityForeground = false
         webViewPool.onPause()
     }
 
     fun onActivityResumed() {
+        isActivityForeground = true
         webViewPool.onResume()
+        val current = activeTab.value
+        if (current != null &&
+            current.pendingRendererRecovery &&
+            current.consecutiveRendererCrashes < RendererRecoveryStateHelper.MAX_CONSECUTIVE_AUTO_CRASHES
+        ) {
+            reloadRecoveredTab(current.id)
+        }
     }
 
-    // --- Build, Validation & Export Studio Actions (7 real actions) ---
+    // --- Project Studio Actions (7 real actions) ---
 
     fun openProjectStudio(panel: StudioPanel = StudioPanel.OVERVIEW) {
         _showSuggestions.value = false

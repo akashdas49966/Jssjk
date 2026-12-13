@@ -1,9 +1,9 @@
 package com.akash.desktopbrowser.model
 
 enum class AppThemeMode(val id: String, val label: String) {
+    SYSTEM("system", "System default"),
     LIGHT("light", "Light"),
-    DARK("dark", "Dark"),
-    SYSTEM("system", "System Default");
+    DARK("dark", "Dark");
 
     companion object {
         fun fromId(id: String?): AppThemeMode =
@@ -11,11 +11,39 @@ enum class AppThemeMode(val id: String, val label: String) {
     }
 }
 
+enum class WebsiteDarkMode(val id: String, val label: String) {
+    AUTO("auto", "Auto (follow app theme)"),
+    ON("on", "Always Dark"),
+    OFF("off", "Always Light");
+
+    companion object {
+        fun fromId(id: String?): WebsiteDarkMode =
+            entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+enum class BrowserEngineType(val id: String, val label: String) {
+    WEBVIEW("webview", "System WebView"),
+    GECKOVIEW("geckoview", "Firefox GeckoView (WebExtensions)");
+
+    companion object {
+        fun fromId(id: String?): BrowserEngineType =
+            entries.firstOrNull { it.id == id } ?: WEBVIEW
+    }
+}
+
 data class BrowserSettings(
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
+    val customSearchUrlTemplate: String = "",
     val homepageUrl: String = BrowserConstants.HOME_URL,
     val desktopModeDefault: Boolean = true,
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    val amoledBlackEnabled: Boolean = false,
+    val websiteDarkMode: WebsiteDarkMode = WebsiteDarkMode.AUTO,
+    val scheduledDarkModeEnabled: Boolean = false,
+    val darkScheduleStartHour: Int = 20,
+    val darkScheduleEndHour: Int = 7,
+    val isCompactWindowLayout: Boolean = false,
     val fontSizeSp: Int = 16,
     val defaultZoomPercent: Int = 100,
     val maxTabCount: Int = 8,
@@ -24,6 +52,12 @@ data class BrowserSettings(
     val thirdPartyCookiesEnabled: Boolean = true,
     val safeBrowsingEnabled: Boolean = true,
     val adBlockEnabled: Boolean = true,
+    val blockPopupsAndRedirects: Boolean = true,
+    val customFilterListUrls: String = "",
+    val customAdBlockRules: String = "",
+    val lastFilterListUpdateMs: Long = 0L,
+    val browserEngineType: BrowserEngineType = BrowserEngineType.WEBVIEW,
+    val webViewSoftwareRendering: Boolean = false,
     val showBookmarkBar: Boolean = true,
     val showHomepageShortcuts: Boolean = true,
     val showRecentlyVisited: Boolean = true,

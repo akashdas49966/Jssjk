@@ -53,12 +53,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.akash.desktopbrowser.manager.IncognitoManager
-import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BookmarkFolder
 import com.akash.desktopbrowser.model.BookmarkItem
 import com.akash.desktopbrowser.model.BrowserSettings
@@ -68,7 +68,7 @@ import com.akash.desktopbrowser.model.DownloadState
 import com.akash.desktopbrowser.model.HistoryClearRange
 import com.akash.desktopbrowser.model.HistoryItem
 import com.akash.desktopbrowser.model.HomepageBackground
-import com.akash.desktopbrowser.model.SearchEngine
+import com.example.R
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -513,130 +513,60 @@ fun DownloadsManagerDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BrowserSettingsDialog(
-    settings: BrowserSettings,
-    onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
-    onClearSiteData: (cookies: Boolean, cache: Boolean, siteData: Boolean) -> Unit,
-    onTrimMemory: () -> Unit,
-    onOpenProjectStudio: () -> Unit,
+fun CloseConfirmDialog(
+    tabCount: Int,
+    onCloseThisTab: () -> Unit,
+    onCloseAllTabs: () -> Unit,
+    onExitApp: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var homepageText by remember(settings.homepageUrl) { mutableStateOf(settings.homepageUrl) }
-
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Browser Settings") },
+        title = { Text(stringResource(R.string.close_dialog_title)) },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Search Engine", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SearchEngine.entries.forEach { engine ->
-                        FilterChip(
-                            selected = settings.searchEngine == engine,
-                            onClick = { onUpdateSettings { it.copy(searchEngine = engine) } },
-                            label = { Text(engine.displayName, fontSize = 11.sp) }
-                        )
-                    }
-                }
-
-                Text("Appearance Theme", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AppThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = settings.themeMode == mode,
-                            onClick = { onUpdateSettings { it.copy(themeMode = mode) } },
-                            label = { Text(mode.label, fontSize = 11.sp) }
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = homepageText,
-                    onValueChange = { homepageText = it },
-                    label = { Text("Homepage URL (e.g. about:home)") },
-                    singleLine = true,
-                    trailingIcon = {
-                        TextButton(onClick = {
-                            onUpdateSettings { it.copy(homepageUrl = homepageText.trim().ifBlank { "about:home" }) }
-                        }) { Text("Set") }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (tabCount > 1) {
+                        stringResource(R.string.close_dialog_multi_msg, tabCount)
+                    } else {
+                        stringResource(R.string.close_dialog_single_msg)
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    fontSize = 13.sp
                 )
-
-                SettingSwitchRow(
-                    title = "Desktop User-Agent by Default",
-                    subtitle = "Identify browser as Desktop Chrome (132)",
-                    checked = settings.desktopModeDefault,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(desktopModeDefault = c) } }
-                )
-                SettingSwitchRow(
-                    title = "Show Bookmarks Bar",
-                    subtitle = "Display quick desktop bookmarks under toolbar",
-                    checked = settings.showBookmarkBar,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(showBookmarkBar = c) } }
-                )
-                SettingSwitchRow(
-                    title = "JavaScript",
-                    subtitle = "Allow websites to run scripts",
-                    checked = settings.javaScriptEnabled,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(javaScriptEnabled = c) } }
-                )
-                SettingSwitchRow(
-                    title = "Cookies & Site Storage",
-                    subtitle = "Keep sign-ins active across sessions",
-                    checked = settings.cookiesEnabled,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(cookiesEnabled = c) } }
-                )
-                SettingSwitchRow(
-                    title = "Third-Party Cookies",
-                    subtitle = "Disabled automatically inside Incognito tabs",
-                    checked = settings.thirdPartyCookiesEnabled,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(thirdPartyCookiesEnabled = c) } }
-                )
-                SettingSwitchRow(
-                    title = "Google Safe Browsing",
-                    subtitle = "Protect against phishing and malware pages",
-                    checked = settings.safeBrowsingEnabled,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(safeBrowsingEnabled = c) } }
-                )
-                SettingSwitchRow(
-                    title = "Built-in Ad & Tracker Blocking",
-                    subtitle = "Filter known advertising hosts in WebView requests",
-                    checked = settings.adBlockEnabled,
-                    onCheckedChange = { c -> onUpdateSettings { it.copy(adBlockEnabled = c) } }
-                )
-
-                HorizontalDivider()
-                Text("Memory Optimization & Privacy", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onTrimMemory, modifier = Modifier.weight(1f)) {
-                        Text("Trim WebView RAM", fontSize = 11.sp)
+                Spacer(Modifier.height(4.dp))
+                if (tabCount > 1) {
+                    OutlinedButton(
+                        onClick = onCloseThisTab,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("close_this_tab_button")
+                    ) {
+                        Text(stringResource(R.string.close_this_tab))
                     }
                     OutlinedButton(
-                        onClick = { onClearSiteData(true, true, true) },
-                        modifier = Modifier.weight(1f)
+                        onClick = onCloseAllTabs,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("close_all_tabs_button")
                     ) {
-                        Text("Clear Cache & Cookies", fontSize = 11.sp)
+                        Text(stringResource(R.string.close_all_tabs))
                     }
-                }
-                OutlinedButton(
-                    onClick = onOpenProjectStudio,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Open APK Build & ZIP Export Studio")
                 }
             }
         },
         confirmButton = {
-            Button(onClick = onDismiss) { Text("Done") }
+            Button(
+                onClick = onExitApp,
+                modifier = Modifier.testTag("confirm_exit_app_button")
+            ) {
+                Text(stringResource(R.string.exit_app))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
         }
     )
 }

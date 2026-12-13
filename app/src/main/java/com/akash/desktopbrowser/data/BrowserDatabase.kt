@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "bookmark_folders")
@@ -64,6 +66,55 @@ data class TabSessionEntity(
     val zoomPercent: Int,
     val sortOrder: Int,
     val isActive: Boolean
+)
+
+@Entity(tableName = "site_controls")
+data class SiteControlEntity(
+    @PrimaryKey val host: String,
+    val adBlockEnabled: Boolean = true,
+    val darkModeOverride: String = "AUTO", // AUTO, DARK, LIGHT
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "userscripts")
+data class UserscriptEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val namespace: String = "",
+    val version: String = "1.0",
+    val description: String = "",
+    val source: String,
+    val enabled: Boolean = true,
+    val matches: String, // newline separated @match / @include patterns
+    val excludes: String = "", // newline separated @exclude patterns
+    val runAt: String = "document-end", // document-start, document-end, document-idle
+    val grants: String = "", // newline separated @grant permissions
+    val requires: String = "", // newline separated @require URLs
+    val updateUrl: String = "",
+    val installedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "installed_addons")
+data class InstalledAddonEntity(
+    @PrimaryKey val id: String,
+    val slug: String,
+    val name: String,
+    val summary: String,
+    val version: String,
+    val permissionsText: String,
+    val homepageUrl: String,
+    val enabled: Boolean = true,
+    val installedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "filter_lists")
+data class FilterListEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val url: String,
+    val enabled: Boolean = true,
+    val ruleCount: Int = 0,
+    val lastUpdatedMs: Long = 0L
 )
 
 @Dao
@@ -154,6 +205,61 @@ interface BrowserDao {
 
     @Query("DELETE FROM tab_sessions")
     suspend fun clearSavedTabs()
+
+    // --- Per-site Controls (Ad block allowlist + Dark/Light site override) ---
+    @Query("SELECT * FROM site_controls")
+    fun observeSiteControls(): Flow<List<SiteControlEntity>>
+
+    @Query("SELECT * FROM site_controls")
+    suspend fun getAllSiteControls(): List<SiteControlEntity>
+
+    @Query("SELECT * FROM site_controls WHERE host = :host LIMIT 1")
+    suspend fun getSiteControl(host: String): SiteControlEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSiteControl(control: SiteControlEntity)
+
+    @Query("DELETE FROM site_controls WHERE host = :host")
+    suspend fun deleteSiteControl(host: String)
+
+    // --- Userscripts ---
+    @Query("SELECT * FROM userscripts ORDER BY installedAt DESC")
+    fun observeUserscripts(): Flow<List<UserscriptEntity>>
+
+    @Query("SELECT * FROM userscripts")
+    suspend fun getAllUserscripts(): List<UserscriptEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertUserscript(script: UserscriptEntity)
+
+    @Query("DELETE FROM userscripts WHERE id = :id")
+    suspend fun deleteUserscript(id: String)
+
+    // --- Installed Add-ons (GeckoView / AMO metadata) ---
+    @Query("SELECT * FROM installed_addons ORDER BY installedAt DESC")
+    fun observeInstalledAddons(): Flow<List<InstalledAddonEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertInstalledAddon(addon: InstalledAddonEntity)
+
+    @Query("DELETE FROM installed_addons WHERE id = :id")
+    suspend fun deleteInstalledAddon(id: String)
+
+    // --- Ad Blocker Filter Lists ---
+    @Query("SELECT * FROM filter_lists ORDER BY name ASC")
+    fun observeFilterLists(): Flow<List<FilterListEntity>>
+
+    @Query("SELECT * FROM filter_lists")
+    suspend fun getAllFilterLists(): List<FilterListEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFilterList(list: FilterListEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFilterLists(lists: List<FilterListEntity>)
+
+    @Query("DELETE FROM filter_lists WHERE id = :id")
+    suspend fun deleteFilterList(id: String)
 }
 
 @Database(
@@ -163,9 +269,13 @@ interface BrowserDao {
         HistoryEntity::class,
         DownloadEntity::class,
         ShortcutEntity::class,
-        TabSessionEntity::class
+        TabSessionEntity::class,
+        SiteControlEntity::class,
+        UserscriptEntity::class,
+        InstalledAddonEntity::class,
+        FilterListEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -175,13 +285,82 @@ abstract class BrowserDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: BrowserDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `site_controls` (
+                        `host` TEXT NOT NULL,
+                        `adBlockEnabled` INTEGER NOT NULL DEFAULT 1,
+                        `darkModeOverride` TEXT NOT NULL DEFAULT 'AUTO',
+                        `updatedAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`host`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `userscripts` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `namespace` TEXT NOT NULL DEFAULT '',
+                        `version` TEXT NOT NULL DEFAULT '1.0',
+                        `description` TEXT NOT NULL DEFAULT '',
+                        `source` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL DEFAULT 1,
+                        `matches` TEXT NOT NULL,
+                        `excludes` TEXT NOT NULL DEFAULT '',
+                        `runAt` TEXT NOT NULL DEFAULT 'document-end',
+                        `grants` TEXT NOT NULL DEFAULT '',
+                        `requires` TEXT NOT NULL DEFAULT '',
+                        `updateUrl` TEXT NOT NULL DEFAULT '',
+                        `installedAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `installed_addons` (
+                        `id` TEXT NOT NULL,
+                        `slug` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `version` TEXT NOT NULL,
+                        `permissionsText` TEXT NOT NULL,
+                        `homepageUrl` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL DEFAULT 1,
+                        `installedAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `filter_lists` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL DEFAULT 1,
+                        `ruleCount` INTEGER NOT NULL DEFAULT 0,
+                        `lastUpdatedMs` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): BrowserDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     BrowserDatabase::class.java,
                     "akash_desktop_browser.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

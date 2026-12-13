@@ -1,10 +1,12 @@
 package com.akash.desktopbrowser.model
 
+import androidx.annotation.DrawableRes
+import com.example.R
 import java.util.UUID
 
 object BrowserConstants {
     const val APP_NAME = "AKASH Desktop Browser"
-    const val APP_VERSION = "1.0.0"
+    const val APP_VERSION = "2.0.0"
     const val HOME_URL = "about:home"
     const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
@@ -14,7 +16,8 @@ enum class SearchEngine(
     val id: String,
     val displayName: String,
     val searchUrlTemplate: String,
-    val suggestUrlTemplate: String
+    val suggestUrlTemplate: String,
+    @DrawableRes val iconRes: Int = R.drawable.ic_search_engine_default
 ) {
     GOOGLE(
         id = "google",
@@ -40,11 +43,47 @@ enum class SearchEngine(
         searchUrlTemplate = "https://search.brave.com/search?q=%s",
         suggestUrlTemplate = "https://search.brave.com/api/suggest?q=%s"
     ),
+    YAHOO(
+        id = "yahoo",
+        displayName = "Yahoo",
+        searchUrlTemplate = "https://search.yahoo.com/search?p=%s",
+        suggestUrlTemplate = "https://search.yahoo.com/sugg/ff?output=fxjson&command=%s"
+    ),
     ECOSIA(
         id = "ecosia",
         displayName = "Ecosia",
         searchUrlTemplate = "https://www.ecosia.org/search?q=%s",
         suggestUrlTemplate = "https://ac.ecosia.org/?q=%s"
+    ),
+    STARTPAGE(
+        id = "startpage",
+        displayName = "Startpage",
+        searchUrlTemplate = "https://www.startpage.com/sp/search?query=%s",
+        suggestUrlTemplate = "https://www.startpage.com/osuggestions?q=%s"
+    ),
+    QWANT(
+        id = "qwant",
+        displayName = "Qwant",
+        searchUrlTemplate = "https://www.qwant.com/?q=%s",
+        suggestUrlTemplate = "https://api.qwant.com/v3/suggest/?q=%s&locale=en_US"
+    ),
+    YANDEX(
+        id = "yandex",
+        displayName = "Yandex",
+        searchUrlTemplate = "https://yandex.com/search/?text=%s",
+        suggestUrlTemplate = "https://suggest.yandex.com/suggest-ff.cgi?part=%s"
+    ),
+    WIKIPEDIA(
+        id = "wikipedia",
+        displayName = "Wikipedia",
+        searchUrlTemplate = "https://en.wikipedia.org/w/index.php?search=%s",
+        suggestUrlTemplate = "https://en.wikipedia.org/w/api.php?action=opensearch&search=%s"
+    ),
+    CUSTOM(
+        id = "custom",
+        displayName = "Custom",
+        searchUrlTemplate = "https://www.google.com/search?q=%s",
+        suggestUrlTemplate = ""
     );
 
     companion object {
@@ -84,6 +123,10 @@ data class BrowserTab(
     val canGoForward: Boolean = false,
     val errorMessage: String? = null,
     val sslErrorMessage: String? = null,
+    val isRendererUnresponsive: Boolean = false,
+    val rendererTerminatedMessage: String? = null,
+    val consecutiveRendererCrashes: Int = 0,
+    val pendingRendererRecovery: Boolean = false,
     val zoomPercent: Int = 100,
     val sortOrder: Int = 0
 )

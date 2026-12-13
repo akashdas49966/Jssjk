@@ -35,10 +35,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,17 +53,21 @@ import androidx.compose.ui.window.PopupProperties
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.SuggestionItem
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
+import com.example.R
 
 @Composable
 fun AddressBar(
     input: String,
     currentUrl: String,
+    searchEngineName: String,
     isBookmarked: Boolean,
     isDesktopMode: Boolean,
+    isCompactChrome: Boolean,
     zoomPercent: Int,
     hasSslError: Boolean,
     suggestions: List<SuggestionItem>,
     showSuggestions: Boolean,
+    focusRequester: FocusRequester,
     onInputChange: (String) -> Unit,
     onSubmit: (String) -> Unit,
     onSuggestionSelected: (SuggestionItem) -> Unit,
@@ -82,7 +89,7 @@ fun AddressBar(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp),
+                .height(if (isCompactChrome) 30.dp else 34.dp),
             shape = RoundedCornerShape(17.dp),
             color = palette.addressBarFill,
             border = BorderStroke(
@@ -93,7 +100,7 @@ fun AddressBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = if (isCompactChrome) 8.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -141,9 +148,9 @@ fun AddressBar(
                 ) {
                     if (input.isEmpty()) {
                         Text(
-                            text = "Search Google or type a URL",
+                            text = stringResource(R.string.address_placeholder, searchEngineName),
                             color = palette.secondaryText,
-                            fontSize = 13.sp,
+                            fontSize = if (isCompactChrome) 12.sp else 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -154,7 +161,7 @@ fun AddressBar(
                         singleLine = true,
                         textStyle = TextStyle(
                             color = palette.primaryText,
-                            fontSize = 13.sp
+                            fontSize = if (isCompactChrome) 12.sp else 13.sp
                         ),
                         cursorBrush = SolidColor(palette.accentBlue),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
@@ -166,6 +173,7 @@ fun AddressBar(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(focusRequester)
                             .testTag("address_bar_input")
                     )
                 }
@@ -183,7 +191,7 @@ fun AddressBar(
                     Spacer(Modifier.width(6.dp))
                 }
 
-                if (zoomPercent != 100) {
+                if (zoomPercent != 100 && !isCompactChrome) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = palette.toolbarBackground,
@@ -201,30 +209,32 @@ fun AddressBar(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isDesktopMode) palette.accentBlue.copy(alpha = 0.14f) else palette.toolbarBackground,
-                    modifier = Modifier
-                        .padding(end = 6.dp)
-                        .clickable(onClick = onToggleDesktopMode)
-                        .testTag("desktop_mode_toggle_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                if (!isCompactChrome) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isDesktopMode) palette.accentBlue.copy(alpha = 0.14f) else palette.toolbarBackground,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .clickable(onClick = onToggleDesktopMode)
+                            .testTag("desktop_mode_toggle_pill")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.DesktopWindows,
-                            contentDescription = if (isDesktopMode) "Desktop user agent active" else "Mobile user agent active",
-                            tint = if (isDesktopMode) palette.accentBlue else palette.secondaryText,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = if (isDesktopMode) "PC" else "Mob",
-                            color = if (isDesktopMode) palette.accentBlue else palette.secondaryText,
-                            fontSize = 10.sp
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DesktopWindows,
+                                contentDescription = if (isDesktopMode) "Desktop user agent active" else "Mobile user agent active",
+                                tint = if (isDesktopMode) palette.accentBlue else palette.secondaryText,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = if (isDesktopMode) "PC" else "Mob",
+                                color = if (isDesktopMode) palette.accentBlue else palette.secondaryText,
+                                fontSize = 10.sp
+                            )
+                        }
                     }
                 }
 

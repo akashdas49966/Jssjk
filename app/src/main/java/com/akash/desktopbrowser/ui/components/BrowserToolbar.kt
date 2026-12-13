@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
@@ -28,6 +30,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -44,24 +49,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.akash.desktopbrowser.model.BookmarkItem
+import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.BrowserTab
 import com.akash.desktopbrowser.model.SuggestionItem
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
+import com.example.R
 
 @Composable
 fun BrowserToolbar(
     activeTab: BrowserTab?,
     addressInput: String,
+    searchEngineName: String,
     isBookmarked: Boolean,
+    isCompactChrome: Boolean,
+    blockedCount: Int,
+    adBlockActiveForSite: Boolean,
     suggestions: List<SuggestionItem>,
     showSuggestions: Boolean,
+    addressFocusRequester: FocusRequester,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onRefreshOrStop: () -> Unit,
@@ -74,6 +88,8 @@ fun BrowserToolbar(
     onToggleDesktopMode: () -> Unit,
     onZoomIn: () -> Unit,
     onZoomOut: () -> Unit,
+    onOpenSiteControls: () -> Unit,
+    onOpenExtensions: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -90,54 +106,63 @@ fun BrowserToolbar(
         modifier = modifier.fillMaxWidth(),
         color = palette.toolbarBackground
     ) {
-        androidx.compose.foundation.layout.Column {
+        Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
-                    .padding(horizontal = 6.dp),
+                    .height(if (isCompactChrome) 40.dp else 46.dp)
+                    .padding(horizontal = if (isCompactChrome) 4.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ToolbarIconButton(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    enabled = activeTab?.canGoBack == true || (activeTab?.url != null && activeTab.url != com.akash.desktopbrowser.model.BrowserConstants.HOME_URL),
+                    contentDescription = stringResource(R.string.nav_back),
+                    enabled = activeTab?.canGoBack == true || (activeTab?.url != null && activeTab.url != BrowserConstants.HOME_URL),
+                    isCompact = isCompactChrome,
                     testTag = "nav_back_button",
                     onClick = onBack
                 )
                 ToolbarIconButton(
                     icon = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = "Forward",
+                    contentDescription = stringResource(R.string.nav_forward),
                     enabled = activeTab?.canGoForward == true,
+                    isCompact = isCompactChrome,
                     testTag = "nav_forward_button",
                     onClick = onForward
                 )
                 ToolbarIconButton(
                     icon = if (activeTab?.isLoading == true) Icons.Default.Close else Icons.Default.Refresh,
-                    contentDescription = if (activeTab?.isLoading == true) "Stop loading" else "Reload",
+                    contentDescription = stringResource(if (activeTab?.isLoading == true) R.string.nav_stop else R.string.nav_reload),
                     enabled = true,
+                    isCompact = isCompactChrome,
                     testTag = "nav_reload_button",
                     onClick = onRefreshOrStop
                 )
-                ToolbarIconButton(
-                    icon = Icons.Default.Home,
-                    contentDescription = "Homepage",
-                    enabled = true,
-                    testTag = "nav_home_button",
-                    onClick = onHome
-                )
+                if (!isCompactChrome) {
+                    ToolbarIconButton(
+                        icon = Icons.Default.Home,
+                        contentDescription = stringResource(R.string.nav_home),
+                        enabled = true,
+                        isCompact = false,
+                        testTag = "nav_home_button",
+                        onClick = onHome
+                    )
+                }
 
                 Spacer(Modifier.width(4.dp))
 
                 AddressBar(
                     input = addressInput,
                     currentUrl = activeTab?.url ?: "",
+                    searchEngineName = searchEngineName,
                     isBookmarked = isBookmarked,
                     isDesktopMode = activeTab?.isDesktopMode ?: true,
+                    isCompactChrome = isCompactChrome,
                     zoomPercent = activeTab?.zoomPercent ?: 100,
                     hasSslError = !activeTab?.sslErrorMessage.isNullOrBlank(),
                     suggestions = suggestions,
                     showSuggestions = showSuggestions,
+                    focusRequester = addressFocusRequester,
                     onInputChange = onAddressChange,
                     onSubmit = onAddressSubmit,
                     onSuggestionSelected = onSuggestionSelected,
@@ -151,33 +176,75 @@ fun BrowserToolbar(
                         .padding(horizontal = 4.dp)
                 )
 
-                ToolbarIconButton(
-                    icon = Icons.Default.FolderZip,
-                    contentDescription = "Build APK and Export Project ZIP",
-                    enabled = true,
-                    testTag = "open_project_studio_button",
-                    onClick = onOpenProjectStudio
-                )
-                ToolbarIconButton(
-                    icon = Icons.Default.Bookmarks,
-                    contentDescription = "Bookmarks",
-                    enabled = true,
-                    testTag = "open_bookmarks_button",
-                    onClick = onOpenBookmarks
-                )
-                ToolbarIconButton(
-                    icon = Icons.Default.Download,
-                    contentDescription = "Downloads",
-                    enabled = true,
-                    testTag = "open_downloads_button",
-                    onClick = onOpenDownloads
-                )
+                // Phase 2 & 4: Ad Blocker Shield button with blocked count badge
+                IconButton(
+                    onClick = onOpenSiteControls,
+                    modifier = Modifier
+                        .size(if (isCompactChrome) 30.dp else 34.dp)
+                        .testTag("toolbar_shield_button")
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (blockedCount > 0) {
+                                Badge {
+                                    Text(
+                                        text = if (blockedCount > 99) "99+" else blockedCount.toString(),
+                                        fontSize = 9.sp
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = stringResource(R.string.toolbar_shield),
+                            tint = if (adBlockActiveForSite) palette.accentBlue else palette.secondaryText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (!isCompactChrome) {
+                    ToolbarIconButton(
+                        icon = Icons.Default.Extension,
+                        contentDescription = stringResource(R.string.toolbar_extensions),
+                        enabled = true,
+                        isCompact = false,
+                        testTag = "open_extensions_button",
+                        onClick = onOpenExtensions
+                    )
+                    ToolbarIconButton(
+                        icon = Icons.Default.FolderZip,
+                        contentDescription = stringResource(R.string.toolbar_project_studio),
+                        enabled = true,
+                        isCompact = false,
+                        testTag = "open_project_studio_button",
+                        onClick = onOpenProjectStudio
+                    )
+                    ToolbarIconButton(
+                        icon = Icons.Default.Bookmarks,
+                        contentDescription = stringResource(R.string.toolbar_bookmarks),
+                        enabled = true,
+                        isCompact = false,
+                        testTag = "open_bookmarks_button",
+                        onClick = onOpenBookmarks
+                    )
+                    ToolbarIconButton(
+                        icon = Icons.Default.Download,
+                        contentDescription = stringResource(R.string.toolbar_downloads),
+                        enabled = true,
+                        isCompact = false,
+                        testTag = "open_downloads_button",
+                        onClick = onOpenDownloads
+                    )
+                }
 
                 Box {
                     ToolbarIconButton(
                         icon = Icons.Default.MoreVert,
-                        contentDescription = "Browser menu",
+                        contentDescription = stringResource(R.string.toolbar_menu),
                         enabled = true,
+                        isCompact = isCompactChrome,
                         testTag = "browser_menu_button",
                         onClick = { overflowExpanded = true }
                     )
@@ -187,7 +254,23 @@ fun BrowserToolbar(
                         onDismissRequest = { overflowExpanded = false }
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Project Build & ZIP Export") },
+                            text = { Text(stringResource(R.string.site_controls_title)) },
+                            leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null) },
+                            onClick = {
+                                overflowExpanded = false
+                                onOpenSiteControls()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.toolbar_extensions)) },
+                            leadingIcon = { Icon(Icons.Default.Extension, contentDescription = null) },
+                            onClick = {
+                                overflowExpanded = false
+                                onOpenExtensions()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.toolbar_project_studio)) },
                             leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
                             onClick = {
                                 overflowExpanded = false
@@ -243,7 +326,7 @@ fun BrowserToolbar(
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
-                            text = { Text("Settings") },
+                            text = { Text(stringResource(R.string.settings_title)) },
                             leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
                             onClick = {
                                 overflowExpanded = false
@@ -286,7 +369,7 @@ fun DesktopBookmarkBar(
             .height(30.dp),
         color = palette.bookmarkBarBackground
     ) {
-        androidx.compose.foundation.layout.Column {
+        Column {
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -340,6 +423,7 @@ private fun ToolbarIconButton(
     icon: ImageVector,
     contentDescription: String,
     enabled: Boolean,
+    isCompact: Boolean,
     testTag: String,
     onClick: () -> Unit
 ) {
@@ -348,14 +432,14 @@ private fun ToolbarIconButton(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier
-            .size(34.dp)
+            .size(if (isCompact) 30.dp else 34.dp)
             .testTag(testTag)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = if (enabled) palette.primaryText else palette.secondaryText.copy(alpha = 0.45f),
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(if (isCompact) 16.dp else 18.dp)
         )
     }
 }

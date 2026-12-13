@@ -7,13 +7,16 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BrowserConstants
+import com.akash.desktopbrowser.model.BrowserEngineType
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.HomepageBackground
 import com.akash.desktopbrowser.model.SearchEngine
+import com.akash.desktopbrowser.model.WebsiteDarkMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -35,9 +38,16 @@ class BrowserSettingsDataStore(context: Context) {
         .map { prefs ->
             BrowserSettings(
                 searchEngine = SearchEngine.fromId(prefs[KEY_SEARCH_ENGINE]),
+                customSearchUrlTemplate = prefs[KEY_CUSTOM_SEARCH_URL] ?: "",
                 homepageUrl = prefs[KEY_HOMEPAGE_URL] ?: BrowserConstants.HOME_URL,
                 desktopModeDefault = prefs[KEY_DESKTOP_DEFAULT] ?: true,
                 themeMode = AppThemeMode.fromId(prefs[KEY_THEME_MODE]),
+                amoledBlackEnabled = prefs[KEY_AMOLED_BLACK] ?: false,
+                websiteDarkMode = WebsiteDarkMode.fromId(prefs[KEY_WEBSITE_DARK_MODE]),
+                scheduledDarkModeEnabled = prefs[KEY_SCHEDULED_DARK] ?: false,
+                darkScheduleStartHour = (prefs[KEY_DARK_START_HOUR] ?: 20).coerceIn(0, 23),
+                darkScheduleEndHour = (prefs[KEY_DARK_END_HOUR] ?: 7).coerceIn(0, 23),
+                isCompactWindowLayout = prefs[KEY_COMPACT_LAYOUT] ?: false,
                 fontSizeSp = (prefs[KEY_FONT_SIZE] ?: 16).coerceIn(12, 24),
                 defaultZoomPercent = (prefs[KEY_ZOOM_PERCENT] ?: 100).coerceIn(50, 200),
                 maxTabCount = (prefs[KEY_MAX_TABS] ?: 8).coerceIn(4, 16),
@@ -46,6 +56,12 @@ class BrowserSettingsDataStore(context: Context) {
                 thirdPartyCookiesEnabled = prefs[KEY_THIRD_PARTY_COOKIES] ?: true,
                 safeBrowsingEnabled = prefs[KEY_SAFE_BROWSING] ?: true,
                 adBlockEnabled = prefs[KEY_AD_BLOCK] ?: true,
+                blockPopupsAndRedirects = prefs[KEY_BLOCK_POPUPS] ?: true,
+                customFilterListUrls = prefs[KEY_CUSTOM_FILTER_URLS] ?: "",
+                customAdBlockRules = prefs[KEY_CUSTOM_ADBLOCK_RULES] ?: "",
+                lastFilterListUpdateMs = prefs[KEY_LAST_FILTER_UPDATE_MS] ?: 0L,
+                browserEngineType = BrowserEngineType.fromId(prefs[KEY_BROWSER_ENGINE]),
+                webViewSoftwareRendering = prefs[KEY_WEBVIEW_SOFTWARE_RENDERING] ?: false,
                 showBookmarkBar = prefs[KEY_SHOW_BOOKMARK_BAR] ?: true,
                 showHomepageShortcuts = prefs[KEY_SHOW_SHORTCUTS] ?: true,
                 showRecentlyVisited = prefs[KEY_SHOW_RECENTS] ?: true,
@@ -54,12 +70,22 @@ class BrowserSettingsDataStore(context: Context) {
             )
         }
 
+    val searchEngineFlow: Flow<Pair<SearchEngine, String>> =
+        settingsFlow.map { it.searchEngine to it.customSearchUrlTemplate }
+
     suspend fun updateSettings(settings: BrowserSettings) {
         dataStore.edit { prefs ->
             prefs[KEY_SEARCH_ENGINE] = settings.searchEngine.id
+            prefs[KEY_CUSTOM_SEARCH_URL] = settings.customSearchUrlTemplate
             prefs[KEY_HOMEPAGE_URL] = settings.homepageUrl
             prefs[KEY_DESKTOP_DEFAULT] = settings.desktopModeDefault
             prefs[KEY_THEME_MODE] = settings.themeMode.id
+            prefs[KEY_AMOLED_BLACK] = settings.amoledBlackEnabled
+            prefs[KEY_WEBSITE_DARK_MODE] = settings.websiteDarkMode.id
+            prefs[KEY_SCHEDULED_DARK] = settings.scheduledDarkModeEnabled
+            prefs[KEY_DARK_START_HOUR] = settings.darkScheduleStartHour.coerceIn(0, 23)
+            prefs[KEY_DARK_END_HOUR] = settings.darkScheduleEndHour.coerceIn(0, 23)
+            prefs[KEY_COMPACT_LAYOUT] = settings.isCompactWindowLayout
             prefs[KEY_FONT_SIZE] = settings.fontSizeSp.coerceIn(12, 24)
             prefs[KEY_ZOOM_PERCENT] = settings.defaultZoomPercent.coerceIn(50, 200)
             prefs[KEY_MAX_TABS] = settings.maxTabCount.coerceIn(4, 16)
@@ -68,6 +94,12 @@ class BrowserSettingsDataStore(context: Context) {
             prefs[KEY_THIRD_PARTY_COOKIES] = settings.thirdPartyCookiesEnabled
             prefs[KEY_SAFE_BROWSING] = settings.safeBrowsingEnabled
             prefs[KEY_AD_BLOCK] = settings.adBlockEnabled
+            prefs[KEY_BLOCK_POPUPS] = settings.blockPopupsAndRedirects
+            prefs[KEY_CUSTOM_FILTER_URLS] = settings.customFilterListUrls
+            prefs[KEY_CUSTOM_ADBLOCK_RULES] = settings.customAdBlockRules
+            prefs[KEY_LAST_FILTER_UPDATE_MS] = settings.lastFilterListUpdateMs
+            prefs[KEY_BROWSER_ENGINE] = settings.browserEngineType.id
+            prefs[KEY_WEBVIEW_SOFTWARE_RENDERING] = settings.webViewSoftwareRendering
             prefs[KEY_SHOW_BOOKMARK_BAR] = settings.showBookmarkBar
             prefs[KEY_SHOW_SHORTCUTS] = settings.showHomepageShortcuts
             prefs[KEY_SHOW_RECENTS] = settings.showRecentlyVisited
@@ -76,11 +108,24 @@ class BrowserSettingsDataStore(context: Context) {
         }
     }
 
+    suspend fun updateFilterLastUpdatedTimestamp(timestampMs: Long) {
+        dataStore.edit { prefs ->
+            prefs[KEY_LAST_FILTER_UPDATE_MS] = timestampMs
+        }
+    }
+
     companion object {
         private val KEY_SEARCH_ENGINE = stringPreferencesKey("search_engine")
+        private val KEY_CUSTOM_SEARCH_URL = stringPreferencesKey("custom_search_url")
         private val KEY_HOMEPAGE_URL = stringPreferencesKey("homepage_url")
         private val KEY_DESKTOP_DEFAULT = booleanPreferencesKey("desktop_mode_default")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        private val KEY_AMOLED_BLACK = booleanPreferencesKey("amoled_black_enabled")
+        private val KEY_WEBSITE_DARK_MODE = stringPreferencesKey("website_dark_mode")
+        private val KEY_SCHEDULED_DARK = booleanPreferencesKey("scheduled_dark_mode")
+        private val KEY_DARK_START_HOUR = intPreferencesKey("dark_schedule_start_hour")
+        private val KEY_DARK_END_HOUR = intPreferencesKey("dark_schedule_end_hour")
+        private val KEY_COMPACT_LAYOUT = booleanPreferencesKey("is_compact_window_layout")
         private val KEY_FONT_SIZE = intPreferencesKey("font_size_sp")
         private val KEY_ZOOM_PERCENT = intPreferencesKey("default_zoom_percent")
         private val KEY_MAX_TABS = intPreferencesKey("max_tab_count")
@@ -89,6 +134,12 @@ class BrowserSettingsDataStore(context: Context) {
         private val KEY_THIRD_PARTY_COOKIES = booleanPreferencesKey("third_party_cookies")
         private val KEY_SAFE_BROWSING = booleanPreferencesKey("safe_browsing_enabled")
         private val KEY_AD_BLOCK = booleanPreferencesKey("ad_block_enabled")
+        private val KEY_BLOCK_POPUPS = booleanPreferencesKey("block_popups_redirects")
+        private val KEY_CUSTOM_FILTER_URLS = stringPreferencesKey("custom_filter_list_urls")
+        private val KEY_CUSTOM_ADBLOCK_RULES = stringPreferencesKey("custom_adblock_rules")
+        private val KEY_LAST_FILTER_UPDATE_MS = longPreferencesKey("last_filter_list_update_ms")
+        private val KEY_BROWSER_ENGINE = stringPreferencesKey("browser_engine_type")
+        private val KEY_WEBVIEW_SOFTWARE_RENDERING = booleanPreferencesKey("webview_software_rendering")
         private val KEY_SHOW_BOOKMARK_BAR = booleanPreferencesKey("show_bookmark_bar")
         private val KEY_SHOW_SHORTCUTS = booleanPreferencesKey("show_homepage_shortcuts")
         private val KEY_SHOW_RECENTS = booleanPreferencesKey("show_recently_visited")

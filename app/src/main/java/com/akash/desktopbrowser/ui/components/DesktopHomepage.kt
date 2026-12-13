@@ -98,13 +98,19 @@ fun DesktopHomepage(
 
     val isDarkCanvas = isIncognito || settings.homepageBackground.isDark || palette.isDark
     val bgColor = when {
+        palette.isAmoledBlack -> Color(0xFF000000)
         isIncognito -> Color(0xFF202124)
+        palette.isDark && settings.homepageBackground == HomepageBackground.CLEAN_WHITE -> palette.activeTabBackground
         settings.homepageBackground != HomepageBackground.CUSTOM_IMAGE -> Color(settings.homepageBackground.colorHex)
         else -> palette.activeTabBackground
     }
     val textColor = if (isDarkCanvas) Color(0xFFE8EAED) else Color(0xFF202124)
     val subTextColor = if (isDarkCanvas) Color(0xFF9AA0A6) else Color(0xFF5F6368)
-    val cardBg = if (isDarkCanvas) Color(0xFF292A2D).copy(alpha = 0.92f) else Color(0xFFF8F9FA).copy(alpha = 0.95f)
+    val cardBg = when {
+        palette.isAmoledBlack -> Color(0xFF0B0B0D)
+        isDarkCanvas -> Color(0xFF292A2D).copy(alpha = 0.92f)
+        else -> Color(0xFFF8F9FA).copy(alpha = 0.95f)
+    }
 
     Box(
         modifier = modifier

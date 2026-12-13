@@ -17,17 +17,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 
 class BrowserRepository(context: Context) {
 
     private val dao = BrowserDatabase.getInstance(context).browserDao()
     private val settingsStore = BrowserSettingsDataStore(context)
+    val searchEngineRepository = SearchEngineRepository(settingsStore)
 
     val settingsFlow: Flow<BrowserSettings> = settingsStore.settingsFlow
+    val selectedSearchEngineFlow = searchEngineRepository.selectedEngineFlow
 
     val foldersFlow: Flow<List<BookmarkFolder>> = dao.observeFolders().map { list ->
         list.map { BookmarkFolder(id = it.id, name = it.name, createdAt = it.createdAt) }
@@ -73,6 +73,11 @@ class BrowserRepository(context: Context) {
             )
         }
     }
+
+    val siteControlsFlow: Flow<List<SiteControlEntity>> = dao.observeSiteControls()
+    val userscriptsFlow: Flow<List<UserscriptEntity>> = dao.observeUserscripts()
+    val installedAddonsFlow: Flow<List<InstalledAddonEntity>> = dao.observeInstalledAddons()
+    val filterListsFlow: Flow<List<FilterListEntity>> = dao.observeFilterLists()
 
     suspend fun seedDefaultsIfNeeded() = withContext(Dispatchers.IO) {
         if (dao.folderCount() == 0) {
@@ -235,67 +240,53 @@ class BrowserRepository(context: Context) {
         }
     }
 
+    suspend fun getSiteControl(host: String): SiteControlEntity? = withContext(Dispatchers.IO) {
+        dao.getSiteControl(host.lowercase())
+    }
+
+    suspend fun setSiteAdBlockEnabled(host: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        val clean = host.lowercase()
+        val existing = dao.getSiteControl(clean)
+        dao.upsertSiteControl(
+            SiteControlEntity(
+                host = clean,
+                adBlockEnabled = enabled,
+                darkModeOverride = existing?.darkModeOverride ?: "AUTO",
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun setSiteDarkModeOverride(host: String, overrideMode: String) = withContext(Dispatchers.IO) {
+        val clean = host.lowercase()
+        val existing = dao.getSiteControl(clean)
+        dao.upsertSiteControl(
+            SiteControlEntity(
+                host = clean,
+                adBlockEnabled = existing?.adBlockEnabled ?: true,
+                darkModeOverride = overrideMode,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun updateFilterLastUpdated(timestampMs: Long) {
+        settingsStore.updateFilterLastUpdatedTimestamp(timestampMs)
+    }
+
     suspend fun fetchSearchSuggestions(
         query: String,
         engine: SearchEngine,
+        isIncognito: Boolean,
         bookmarks: List<BookmarkItem>,
         history: List<HistoryItem>
-    ): List<SuggestionItem> = withContext(Dispatchers.IO) {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return@withContext emptyList()
-
-        val localMatches = buildList {
-            bookmarks.filter {
-                it.title.contains(trimmed, ignoreCase = true) ||
-                    it.url.contains(trimmed, ignoreCase = true)
-            }.take(3).forEach {
-                add(SuggestionItem(text = it.title, url = it.url, subtitle = "Bookmark · ${it.url}"))
-            }
-
-            history.filter {
-                it.title.contains(trimmed, ignoreCase = true) ||
-                    it.url.contains(trimmed, ignoreCase = true)
-            }.distinctBy { it.url }.take(3).forEach { h ->
-                if (none { it.url == h.url }) {
-                    add(
-                        SuggestionItem(
-                            text = h.title.ifBlank { h.url },
-                            url = h.url,
-                            subtitle = "History · ${h.url}"
-                        )
-                    )
-                }
-            }
-        }
-
-        val remoteMatches = mutableListOf<SuggestionItem>()
-        try {
-            val encoded = URLEncoder.encode(trimmed, "UTF-8")
-            val endpoint = engine.suggestUrlTemplate.replace("%s", encoded)
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 2000
-                readTimeout = 2000
-                setRequestProperty("User-Agent", "Mozilla/5.0")
-            }
-            if (conn.responseCode == 200) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val root = JSONArray(body)
-                if (root.length() >= 2) {
-                    val suggestionsArr = root.getJSONArray(1)
-                    for (i in 0 until minOf(suggestionsArr.length(), 6)) {
-                        val s = suggestionsArr.optString(i)
-                        if (s.isNotBlank()) {
-                            remoteMatches.add(SuggestionItem(text = s))
-                        }
-                    }
-                }
-            }
-            conn.disconnect()
-        } catch (_: Exception) {
-        }
-
-        (localMatches + remoteMatches).distinctBy { it.url ?: it.text }.take(8)
-    }
+    ): List<SuggestionItem> = searchEngineRepository.fetchSuggestions(
+        query = query,
+        engine = engine,
+        isIncognito = isIncognito,
+        bookmarks = bookmarks,
+        history = history
+    )
 
     suspend fun loadBitmapFromUrl(imageUrl: String): ImageBitmap? = withContext(Dispatchers.IO) {
         if (!imageUrl.startsWith("https://") && !imageUrl.startsWith("http://")) return@withContext null
