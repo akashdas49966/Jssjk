@@ -3,9 +3,9 @@ package com.akash.desktopbrowser.data
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import com.akash.desktopbrowser.security.ZipSecurityHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -88,12 +88,19 @@ class ProjectExportRepository(private val context: Context) {
     suspend fun loadProjectFileIndex(): Result<List<ProjectFileEntry>> = withContext(Dispatchers.IO) {
         runCatching {
             val entries = mutableListOf<ProjectFileEntry>()
+            var entryCount = 0
+            var totalBytes = 0L
             context.assets.open(BUNDLED_ZIP_ASSET_NAME).use { raw ->
                 ZipInputStream(raw.buffered()).use { zis ->
                     var entry: ZipEntry? = zis.nextEntry
                     while (entry != null) {
-                        if (!entry.isDirectory) {
-                            val bytes = zis.readBytes()
+                        entryCount++
+                        require(entryCount <= ZipSecurityHelper.MAX_ZIP_ENTRIES) {
+                            "ZIP archive exceeds safe entry count"
+                        }
+                        if (!entry.isDirectory && ZipSecurityHelper.isSafeEntryName(entry.name)) {
+                            val bytes = ZipSecurityHelper.readEntryBounded(zis, entry.name, totalBytes)
+                            totalBytes += bytes.size
                             entries.add(
                                 ProjectFileEntry(
                                     path = entry.name,
@@ -114,6 +121,9 @@ class ProjectExportRepository(private val context: Context) {
 
     suspend fun readProjectFileContent(entryPath: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            require(ZipSecurityHelper.isSafeEntryName(entryPath)) {
+                "Unsafe archive path rejected"
+            }
             val lower = entryPath.lowercase(Locale.ROOT)
             val isBinary = lower.endsWith(".jar") || lower.endsWith(".png") ||
                 lower.endsWith(".webp") || lower.endsWith(".jpg") || lower.endsWith(".zip")
@@ -121,9 +131,14 @@ class ProjectExportRepository(private val context: Context) {
             context.assets.open(BUNDLED_ZIP_ASSET_NAME).use { raw ->
                 ZipInputStream(raw.buffered()).use { zis ->
                     var entry: ZipEntry? = zis.nextEntry
+                    var entryCount = 0
                     while (entry != null) {
+                        entryCount++
+                        require(entryCount <= ZipSecurityHelper.MAX_ZIP_ENTRIES) {
+                            "ZIP archive exceeds safe entry count"
+                        }
                         if (entry.name == entryPath) {
-                            val bytes = zis.readBytes()
+                            val bytes = ZipSecurityHelper.readEntryBounded(zis, entry.name, 0L)
                             if (isBinary) {
                                 return@runCatching "[Binary archive/asset file: $entryPath (${bytes.size} bytes, CRC-32=${entry.crc.toString(16)})]"
                             }
@@ -168,11 +183,19 @@ class ProjectExportRepository(private val context: Context) {
                 assetCountStream.use { raw ->
                     val rawBytes = raw.readBytes()
                     zipAssetBytes = rawBytes.size.toLong()
+                    var entryCount = 0
                     ZipInputStream(rawBytes.inputStream()).use { zis ->
                         var entry: ZipEntry? = zis.nextEntry
                         while (entry != null) {
+                            entryCount++
+                            require(entryCount <= ZipSecurityHelper.MAX_ZIP_ENTRIES) {
+                                "ZIP archive exceeds max entry count"
+                            }
                             if (!entry.isDirectory) {
-                                val data = readEntryFully(zis)
+                                require(ZipSecurityHelper.isSafeEntryName(entry.name)) {
+                                    "Unsafe path in archive: ${entry.name}"
+                                }
+                                val data = ZipSecurityHelper.readEntryBounded(zis, entry.name, totalBytes)
                                 totalBytes += data.size
                                 foundPaths.add(entry.name)
                                 if (isForbiddenCachePath(entry.name)) {
@@ -417,17 +440,6 @@ class ProjectExportRepository(private val context: Context) {
 
     fun currentLogTimestamp(): String =
         SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-
-    private fun readEntryFully(zis: ZipInputStream): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        while (true) {
-            val read = zis.read(buffer)
-            if (read <= 0) break
-            out.write(buffer, 0, read)
-        }
-        return out.toByteArray()
-    }
 
     private fun isForbiddenCachePath(path: String): Boolean {
         return path.contains("/build/") ||

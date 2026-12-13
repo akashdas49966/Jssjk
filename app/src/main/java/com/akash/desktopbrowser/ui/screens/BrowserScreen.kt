@@ -1,7 +1,6 @@
 package com.akash.desktopbrowser.ui.screens
 
 import android.net.Uri
-import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -80,10 +79,13 @@ import com.akash.desktopbrowser.adblock.TabAdBlockStats
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.BrowserTab
 import com.akash.desktopbrowser.ui.components.AddShortcutDialog
+import com.akash.desktopbrowser.ui.components.ApkInstallConfirmDialog
+import com.akash.desktopbrowser.ui.components.AppLockOverlay
 import com.akash.desktopbrowser.ui.components.BookmarksManagerDialog
 import com.akash.desktopbrowser.ui.components.BrowserSettingsScreen
 import com.akash.desktopbrowser.ui.components.BrowserTabBar
 import com.akash.desktopbrowser.ui.components.BrowserToolbar
+import com.akash.desktopbrowser.ui.components.ClearBrowsingDataDialog
 import com.akash.desktopbrowser.ui.components.CloseConfirmDialog
 import com.akash.desktopbrowser.ui.components.CustomizeHomepageDialog
 import com.akash.desktopbrowser.ui.components.DesktopBookmarkBar
@@ -91,13 +93,22 @@ import com.akash.desktopbrowser.ui.components.DesktopHomepage
 import com.akash.desktopbrowser.ui.components.DownloadsManagerDialog
 import com.akash.desktopbrowser.ui.components.EditBookmarkDialog
 import com.akash.desktopbrowser.ui.components.ExtensionsAndAddonsScreen
+import com.akash.desktopbrowser.ui.components.ExternalSchemeConfirmDialog
 import com.akash.desktopbrowser.ui.components.GoogleAppsLauncherDialog
 import com.akash.desktopbrowser.ui.components.HistoryManagerDialog
+import com.akash.desktopbrowser.ui.components.HttpsOnlyWarningPage
 import com.akash.desktopbrowser.ui.components.IncognitoDisclosureDialog
 import com.akash.desktopbrowser.ui.components.ProjectExportStudio
+import com.akash.desktopbrowser.ui.components.RiskyDownloadConfirmDialog
+import com.akash.desktopbrowser.ui.components.SafeBrowsingWarningPage
 import com.akash.desktopbrowser.ui.components.SecurityStatusDialog
 import com.akash.desktopbrowser.ui.components.SiteControlsBottomSheet
+import com.akash.desktopbrowser.ui.components.SitePermissionPromptDialog
+import com.akash.desktopbrowser.ui.components.SitePermissionsDialog
+import com.akash.desktopbrowser.ui.components.SslErrorWarningPage
 import com.akash.desktopbrowser.ui.components.TabSearchDialog
+import com.akash.desktopbrowser.ui.components.UserscriptConnectConfirmDialog
+import com.akash.desktopbrowser.ui.components.UserscriptUpdateReviewDialog
 import com.akash.desktopbrowser.ui.theme.AkashDesktopTheme
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
 import com.akash.desktopbrowser.viewmodel.BrowserModal
@@ -146,6 +157,7 @@ fun BrowserScreen(
     val addressFocusTick by viewModel.addressFocusTick.collectAsStateWithLifecycle()
     val adBlockTabStats by viewModel.adBlockTabStats.collectAsStateWithLifecycle()
     val siteControls by viewModel.siteControls.collectAsStateWithLifecycle()
+    val sitePermissions by viewModel.sitePermissions.collectAsStateWithLifecycle()
     val filterLists by viewModel.filterLists.collectAsStateWithLifecycle()
     val isUpdatingFilters by viewModel.isUpdatingFilters.collectAsStateWithLifecycle()
     val loadedFilterRuleCount by viewModel.loadedFilterRuleCount.collectAsStateWithLifecycle()
@@ -155,8 +167,17 @@ fun BrowserScreen(
     val amoAddons by viewModel.amoAddons.collectAsStateWithLifecycle()
     val isSearchingAddons by viewModel.isSearchingAddons.collectAsStateWithLifecycle()
     val pendingUserscriptInstall by viewModel.pendingUserscriptInstall.collectAsStateWithLifecycle()
+    val pendingUserscriptUpdates by viewModel.pendingUserscriptUpdates.collectAsStateWithLifecycle()
     val editingUserscript by viewModel.editingUserscript.collectAsStateWithLifecycle()
     val pendingAddonInstall by viewModel.pendingAddonInstall.collectAsStateWithLifecycle()
+
+    val pendingExternalScheme by viewModel.pendingExternalSchemePrompt.collectAsStateWithLifecycle()
+    val pendingSitePermission by viewModel.pendingSitePermissionPrompt.collectAsStateWithLifecycle()
+    val pendingRiskyDownload by viewModel.pendingRiskyDownload.collectAsStateWithLifecycle()
+    val pendingApkInstall by viewModel.pendingApkInstall.collectAsStateWithLifecycle()
+    val pendingConnectPrompt by viewModel.pendingConnectPrompt.collectAsStateWithLifecycle()
+    val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
+    val requiresIncognitoUnlock by viewModel.requiresIncognitoUnlock.collectAsStateWithLifecycle()
 
     val isIncognitoActive = activeTab?.isIncognito == true
     val isSystemDark = isSystemInDarkTheme()
@@ -229,6 +250,7 @@ fun BrowserScreen(
     }
     val siteAdBlockEnabled = currentSiteControl?.adBlockEnabled ?: true
     val siteDarkOverride = currentSiteControl?.darkModeOverride ?: "AUTO"
+    val siteAllowInsecureContent = currentSiteControl?.allowInsecureContent ?: false
     val effectiveAdBlockOnSite = settings.adBlockEnabled && siteAdBlockEnabled
     val currentTabStats = activeTab?.id?.let { adBlockTabStats[it] } ?: TabAdBlockStats()
 
@@ -417,12 +439,31 @@ fun BrowserScreen(
                                 )
                             }
 
+                            !current.safeBrowsingWarningUrl.isNullOrBlank() -> {
+                                SafeBrowsingWarningPage(
+                                    url = current.safeBrowsingWarningUrl,
+                                    threatLabel = current.safeBrowsingThreatLabel ?: "Dangerous site warning",
+                                    onBackToSafety = { viewModel.resolveSafeBrowsingWarning(current.id, proceed = false) },
+                                    onIgnoreRisk = { viewModel.resolveSafeBrowsingWarning(current.id, proceed = true) }
+                                )
+                            }
+
+                            !current.httpsUpgradeFailedUrl.isNullOrBlank() &&
+                                !current.httpsFallbackOriginalUrl.isNullOrBlank() -> {
+                                HttpsOnlyWarningPage(
+                                    httpsUrl = current.httpsUpgradeFailedUrl,
+                                    httpUrl = current.httpsFallbackOriginalUrl,
+                                    onGoBack = { viewModel.goBackFromSecurityWarning(current.id) },
+                                    onContinueHttp = { viewModel.allowHttpFallbackForCurrentTab(current.id) }
+                                )
+                            }
+
                             !current.sslErrorMessage.isNullOrBlank() -> {
-                                BlockedErrorPage(
-                                    title = "Connection Not Private (SSL Blocked)",
+                                SslErrorWarningPage(
+                                    failingUrl = current.sslErrorFailingUrl.orEmpty(),
                                     message = current.sslErrorMessage,
-                                    onGoHome = viewModel::goHome,
-                                    onReload = viewModel::refreshOrStop
+                                    onBackToSafety = { viewModel.cancelPendingSslError(current.id) },
+                                    onProceedTemporary = { viewModel.proceedPendingSslError(current.id) }
                                 )
                             }
 
@@ -436,14 +477,9 @@ fun BrowserScreen(
                             }
 
                             else -> {
-                                key(current.id) {
+                                key(current.id, current.webViewGeneration) {
                                     AndroidView(
                                         factory = { viewModel.getOrCreateActiveWebView(current) },
-                                        update = { webView ->
-                                            if (webView.parent != null && webView.parent !is ViewGroup) {
-                                                (webView.parent as? ViewGroup)?.removeView(webView)
-                                            }
-                                        },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -545,6 +581,8 @@ fun BrowserScreen(
                             onUpdateFiltersNow = viewModel::updateAdBlockFiltersNow,
                             onApplyCustomAdBlockRules = viewModel::updateCustomAdBlockRules,
                             onClearSiteData = viewModel::clearWebCacheAndCookies,
+                            onOpenClearBrowsingData = { viewModel.openModal(BrowserModal.CLEAR_BROWSING_DATA) },
+                            onOpenSitePermissions = { viewModel.openModal(BrowserModal.SITE_PERMISSIONS) },
                             onTrimMemory = viewModel::onTrimMemory,
                             onOpenExtensions = { viewModel.openModal(BrowserModal.EXTENSIONS) },
                             onOpenProjectStudio = { viewModel.openProjectStudio(StudioPanel.OVERVIEW) },
@@ -611,6 +649,7 @@ fun BrowserScreen(
                     globalAdBlockEnabled = settings.adBlockEnabled,
                     siteAdBlockEnabled = siteAdBlockEnabled,
                     siteDarkModeOverride = siteDarkOverride,
+                    siteAllowInsecureContent = siteAllowInsecureContent,
                     tabStats = currentTabStats,
                     onToggleSiteAdBlock = { enabled ->
                         if (currentHost.isNotBlank()) {
@@ -620,6 +659,11 @@ fun BrowserScreen(
                     onSelectSiteThemeOverride = { mode ->
                         if (currentHost.isNotBlank()) {
                             viewModel.setSiteDarkModeOverride(currentHost, mode)
+                        }
+                    },
+                    onToggleAllowInsecureContent = { allow ->
+                        if (currentHost.isNotBlank()) {
+                            viewModel.setSiteAllowInsecureContent(currentHost, allow)
                         }
                     },
                     onOpenSettings = { viewModel.openModal(BrowserModal.SETTINGS) },
@@ -683,7 +727,7 @@ fun BrowserScreen(
 
                 BrowserModal.DOWNLOADS -> DownloadsManagerDialog(
                     downloads = downloads,
-                    onOpenFile = viewModel::openDownloadedFile,
+                    onOpenFile = viewModel::requestOpenDownloadedFile,
                     onRetry = viewModel::retryDownload,
                     onCancelOrDelete = viewModel::cancelDownload,
                     onOpenSystemDownloads = viewModel::openSystemDownloads,
@@ -719,11 +763,83 @@ fun BrowserScreen(
                     onDismiss = { viewModel.openModal(BrowserModal.NONE) }
                 )
 
+                BrowserModal.CLEAR_BROWSING_DATA -> ClearBrowsingDataDialog(
+                    onClear = viewModel::clearBrowsingData,
+                    onDismiss = { viewModel.openModal(BrowserModal.SETTINGS) }
+                )
+
+                BrowserModal.SITE_PERMISSIONS -> SitePermissionsDialog(
+                    permissions = sitePermissions,
+                    onRevoke = viewModel::revokeSitePermission,
+                    onClearAll = viewModel::clearAllSitePermissions,
+                    onDismiss = { viewModel.openModal(BrowserModal.SETTINGS) }
+                )
+
                 BrowserModal.NONE,
                 BrowserModal.SETTINGS,
                 BrowserModal.EXTENSIONS,
                 BrowserModal.PROJECT_STUDIO -> Unit
             }
+
+            pendingExternalScheme?.let { prompt ->
+                ExternalSchemeConfirmDialog(
+                    scheme = prompt.scheme,
+                    url = prompt.url,
+                    onConfirm = viewModel::confirmExternalScheme,
+                    onDismiss = viewModel::dismissExternalScheme
+                )
+            }
+
+            pendingSitePermission?.let { prompt ->
+                SitePermissionPromptDialog(
+                    prompt = prompt,
+                    onDecision = viewModel::resolveSitePermissionPrompt
+                )
+            }
+
+            pendingRiskyDownload?.let { prompt ->
+                RiskyDownloadConfirmDialog(
+                    prompt = prompt,
+                    onConfirm = viewModel::confirmRiskyDownload,
+                    onDismiss = viewModel::dismissRiskyDownload
+                )
+            }
+
+            pendingApkInstall?.let { apkItem ->
+                ApkInstallConfirmDialog(
+                    item = apkItem,
+                    onConfirm = viewModel::confirmApkInstall,
+                    onDismiss = viewModel::dismissApkInstall
+                )
+            }
+
+            pendingConnectPrompt?.let { prompt ->
+                UserscriptConnectConfirmDialog(
+                    prompt = prompt,
+                    onAllow = { viewModel.resolveUserscriptConnect(allow = true) },
+                    onDeny = { viewModel.resolveUserscriptConnect(allow = false) }
+                )
+            }
+
+            pendingUserscriptUpdates.firstOrNull()?.let { update ->
+                UserscriptUpdateReviewDialog(
+                    update = update,
+                    onApprove = { viewModel.approveUserscriptUpdate(update) },
+                    onSkip = { viewModel.dismissUserscriptUpdate(update.existing.id) }
+                )
+            }
+        }
+
+        if (isAppLocked) {
+            AppLockOverlay(
+                isIncognitoOnly = false,
+                onUnlock = viewModel::unlockAppWithBiometric
+            )
+        } else if (requiresIncognitoUnlock && isIncognitoActive) {
+            AppLockOverlay(
+                isIncognitoOnly = true,
+                onUnlock = viewModel::unlockIncognitoWithBiometric
+            )
         }
     }
 }

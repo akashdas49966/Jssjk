@@ -30,7 +30,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
@@ -376,7 +376,7 @@ fun ExtensionsAndAddonsScreen(
                                                     onOpenUrl(addon.homepageUrl)
                                                 }
                                             }) {
-                                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                                                 Spacer(Modifier.width(4.dp))
                                                 Text("Options / Page", fontSize = 11.sp)
                                             }
@@ -434,23 +434,34 @@ fun ExtensionsAndAddonsScreen(
 
     if (showUrlDialog) {
         var urlInput by remember { mutableStateOf("https://") }
+        var urlError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showUrlDialog = false },
             title = { Text("Install Userscript from URL") },
             text = {
                 OutlinedTextField(
                     value = urlInput,
-                    onValueChange = { urlInput = it },
-                    label = { Text("Userscript URL (.user.js)") },
+                    onValueChange = {
+                        urlInput = it
+                        urlError = null
+                    },
+                    label = { Text("HTTPS Userscript URL (.user.js)") },
+                    isError = urlError != null,
+                    supportingText = {
+                        if (urlError != null) Text(urlError!!, color = MaterialTheme.colorScheme.error)
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
                 Button(onClick = {
-                    if (urlInput.startsWith("http://", true) || urlInput.startsWith("https://", true)) {
+                    val trimmed = urlInput.trim()
+                    if (trimmed.startsWith("https://", true)) {
                         showUrlDialog = false
-                        onInstallFromUrl(urlInput.trim())
+                        onInstallFromUrl(trimmed)
+                    } else {
+                        urlError = "Remote userscripts must use an https:// URL."
                     }
                 }) { Text("Fetch & Review") }
             },
@@ -518,6 +529,15 @@ fun ExtensionsAndAddonsScreen(
                         "Matches: ${pendingUserscript.metadata.matches.joinToString(", ")}",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (pendingUserscript.metadata.connects.isEmpty()) {
+                            "Declared @connect: none (network calls require confirmation)"
+                        } else {
+                            "Declared @connect: ${pendingUserscript.metadata.connects.joinToString(", ")}"
+                        },
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.secondary
                     )
                     HorizontalDivider()
                     Text("Requested Permissions (@grant):", fontWeight = FontWeight.Bold, fontSize = 12.sp)

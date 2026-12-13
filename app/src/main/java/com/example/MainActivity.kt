@@ -1,7 +1,7 @@
 package com.example
 
-import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -16,20 +16,23 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.util.Rational
 import android.view.ActionMode
 import android.view.View
+import android.view.WindowManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.widget.FrameLayout
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -38,13 +41,20 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.akash.desktopbrowser.data.ProjectExportRepository
 import com.akash.desktopbrowser.model.BrowserConstants
+import com.akash.desktopbrowser.security.SecurityUtils
 import com.akash.desktopbrowser.ui.screens.BrowserScreen
 import com.akash.desktopbrowser.viewmodel.BrowserViewModel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import java.io.File
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val viewModel: BrowserViewModel by viewModels()
 
@@ -53,6 +63,8 @@ class MainActivity : ComponentActivity() {
     private var isWindowFullscreen = false
     private var isVideoFullscreen = false
     private var isInPictureInPictureState by mutableStateOf(false)
+
+    private var pendingRuntimePermissionResult: ((Boolean) -> Unit)? = null
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -113,9 +125,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ -> }
+    private val runtimePermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val allGranted = grants.values.isNotEmpty() && grants.values.all { it }
+        pendingRuntimePermissionResult?.invoke(allGranted)
+        pendingRuntimePermissionResult = null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,14 +144,31 @@ class MainActivity : ComponentActivity() {
         }
         ContextCompat.registerReceiver(this, pipActionReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(viewModel.settings, viewModel.hasIncognitoTabs) { settings, hasIncognito ->
+                    settings.appLockEnabled || hasIncognito
+                }.collect { shouldSecure ->
+                    updateSecureWindowFlag(shouldSecure)
+                }
             }
+        }
+
+        viewModel.onRequestAndroidPermissions = { permissions, onResult ->
+            val missing = permissions.filter { perm ->
+                ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isEmpty()) {
+                onResult(true)
+            } else {
+                pendingRuntimePermissionResult?.invoke(false)
+                pendingRuntimePermissionResult = onResult
+                runtimePermissionsLauncher.launch(missing.toTypedArray())
+            }
+        }
+
+        viewModel.onRequestBiometricUnlock = { title, subtitle, onResult ->
+            authenticateWithBiometrics(title, subtitle, onResult)
         }
 
         viewModel.pendingFileChooserAction = { callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams? ->
@@ -177,7 +210,10 @@ class MainActivity : ComponentActivity() {
                     isWindowFullscreen = enabled
                     applySystemBarsFullscreen(isWindowFullscreen || isVideoFullscreen)
                 },
-                onExitApp = { finishAndRemoveTask() },
+                onExitApp = {
+                    viewModel.performClearOnExitIfEnabled()
+                    finishAndRemoveTask()
+                },
                 onRequestExportZip = {
                     exportZipDocumentLauncher.launch(ProjectExportRepository.EXPORT_ZIP_FILE_NAME)
                 },
@@ -191,6 +227,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (isFinishing) {
+            viewModel.performClearOnExitIfEnabled()
+        }
         runCatching { unregisterReceiver(pipActionReceiver) }
         super.onDestroy()
     }
@@ -246,8 +285,91 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             viewModel.onTrimMemory()
+        }
+    }
+
+    private fun updateSecureWindowFlag(secure: Boolean) {
+        if (secure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun authenticateWithBiometrics(
+        title: String,
+        subtitle: String,
+        onResult: (Boolean) -> Unit
+    ) {
+        val manager = BiometricManager.from(this)
+        val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        }
+
+        val canAuth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            manager.canAuthenticate(authenticators)
+        } else {
+            @Suppress("DEPRECATION")
+            manager.canAuthenticate()
+        }
+
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val hasDeviceSecurity = keyguard?.isDeviceSecure == true
+
+        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS && !hasDeviceSecurity) {
+            Toast.makeText(
+                this,
+                "Set a device screen lock or biometric in Android Settings to enforce App Lock.",
+                Toast.LENGTH_SHORT
+            ).show()
+            onResult(true)
+            return
+        }
+
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onResult(true)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                        errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                        errorCode != BiometricPrompt.ERROR_CANCELED
+                    ) {
+                        Toast.makeText(this@MainActivity, errString, Toast.LENGTH_SHORT).show()
+                    }
+                    onResult(false)
+                }
+
+                override fun onAuthenticationFailed() {
+                    // System keeps prompt open for retry
+                }
+            }
+        )
+
+        val infoBuilder = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            infoBuilder.setAllowedAuthenticators(authenticators)
+        } else {
+            @Suppress("DEPRECATION")
+            infoBuilder.setDeviceCredentialAllowed(true)
+        }
+
+        runCatching {
+            prompt.authenticate(infoBuilder.build())
+        }.onFailure {
+            onResult(false)
         }
     }
 
@@ -321,18 +443,35 @@ class MainActivity : ComponentActivity() {
         val uri = incoming?.data ?: return
         val dataUrl = uri.toString()
         val scheme = uri.scheme?.lowercase().orEmpty()
+        val isUserScriptContent = scheme == "content" && isUserScriptContentUri(uri)
+
+        if (!SecurityUtils.validateIncomingExternalIntentUrl(dataUrl, isUserScriptContentUri = isUserScriptContent)) {
+            Toast.makeText(this, "Blocked unsafe external URL", Toast.LENGTH_SHORT).show()
+            return
+        }
+
         when {
-            dataUrl.endsWith(".user.js", ignoreCase = true) &&
-                (scheme == "http" || scheme == "https") -> {
+            dataUrl.endsWith(".user.js", ignoreCase = true) && scheme == "https" -> {
                 viewModel.installUserscriptFromUrl(dataUrl)
             }
-            scheme == "content" || scheme == "file" -> {
+            scheme == "content" && isUserScriptContent -> {
                 viewModel.installUserscriptFromUri(uri)
             }
             scheme == "http" || scheme == "https" -> {
                 viewModel.openNewTab(url = dataUrl, isIncognito = false)
             }
         }
+    }
+
+    private fun isUserScriptContentUri(uri: Uri): Boolean {
+        val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+        if (mime.contains("javascript") || mime == "text/plain") return true
+        val displayName = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull().orEmpty()
+        return displayName.endsWith(".user.js", ignoreCase = true)
     }
 
     private fun launchVoiceSearch() {
@@ -377,7 +516,9 @@ class MainActivity : ComponentActivity() {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            startActivity(intent)
+            if (intent.resolveActivity(packageManager) != null) {
+                startActivity(intent)
+            }
         } catch (_: Exception) {
         }
     }

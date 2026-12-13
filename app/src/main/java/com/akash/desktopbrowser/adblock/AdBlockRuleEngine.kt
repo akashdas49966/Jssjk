@@ -196,9 +196,9 @@ class AdBlockRuleEngine {
                 options = options
             )
             if (isException) {
-                if (patternAllowRules.size < 600 || isUserCustom) patternAllowRules.add(rule)
+                if (patternAllowRules.size < 400 || isUserCustom) patternAllowRules.add(rule)
             } else {
-                if (patternBlockRules.size < 1600 || isUserCustom) patternBlockRules.add(rule)
+                if (patternBlockRules.size < 1200 || isUserCustom) patternBlockRules.add(rule)
             }
         }
 
@@ -242,13 +242,17 @@ class AdBlockRuleEngine {
             return true
         }
 
+        val evaluatePatterns = requestUrl.length <= MAX_PATTERN_EVAL_URL_LENGTH
+
         // 2) Check important pattern block rules
-        for (rule in index.patternBlockRules) {
-            if (rule.options.important &&
-                matchesOptions(rule.options, cleanPageHost, isThirdParty, resourceType) &&
-                rule.regex.containsMatchIn(requestUrl)
-            ) {
-                return true
+        if (evaluatePatterns) {
+            for (rule in index.patternBlockRules) {
+                if (rule.options.important &&
+                    matchesOptions(rule.options, cleanPageHost, isThirdParty, resourceType) &&
+                    rule.regex.containsMatchIn(requestUrl)
+                ) {
+                    return true
+                }
             }
         }
 
@@ -262,11 +266,13 @@ class AdBlockRuleEngine {
                 return false
             }
         }
-        for (rule in index.patternAllowRules) {
-            if (matchesOptions(rule.options, cleanPageHost, isThirdParty, resourceType) &&
-                rule.regex.containsMatchIn(requestUrl)
-            ) {
-                return false
+        if (evaluatePatterns) {
+            for (rule in index.patternAllowRules) {
+                if (matchesOptions(rule.options, cleanPageHost, isThirdParty, resourceType) &&
+                    rule.regex.containsMatchIn(requestUrl)
+                ) {
+                    return false
+                }
             }
         }
 
@@ -283,12 +289,14 @@ class AdBlockRuleEngine {
         }
 
         // 6) Check general pattern rules
-        for (rule in index.patternBlockRules) {
-            if (!rule.options.important &&
-                matchesOptions(rule.options, cleanPageHost, isThirdParty, resourceType) &&
-                rule.regex.containsMatchIn(requestUrl)
-            ) {
-                return true
+        if (evaluatePatterns) {
+            for (rule in index.patternBlockRules) {
+                if (!rule.options.important &&
+                    matchesOptions(rule.options, cleanPageHost, isThirdParty, resourceType) &&
+                    rule.regex.containsMatchIn(requestUrl)
+                ) {
+                    return true
+                }
             }
         }
 
@@ -394,8 +402,8 @@ class AdBlockRuleEngine {
         var cursor = host
         while (cursor.isNotEmpty()) {
             map[cursor]?.let { entries ->
-                if (out == null) out = ArrayList(entries.size)
-                out?.addAll(entries)
+                val target = out ?: ArrayList<HostRuleEntry>(entries.size).also { out = it }
+                target.addAll(entries)
             }
             val dot = cursor.indexOf('.')
             cursor = if (dot >= 0 && dot + 1 < cursor.length) cursor.substring(dot + 1) else ""
@@ -507,10 +515,22 @@ class AdBlockRuleEngine {
         }
     }
 
+    fun isSafeRegexPattern(rawRegex: String): Boolean {
+        if (rawRegex.isEmpty() || rawRegex.length > MAX_REGEX_LENGTH) return false
+        if (NESTED_QUANTIFIER_REGEX.containsMatchIn(rawRegex)) return false
+        if (ADJACENT_QUANTIFIER_REGEX.containsMatchIn(rawRegex)) return false
+        val quantifiers = rawRegex.count { it == '*' || it == '+' || it == '{' }
+        val alternations = rawRegex.count { it == '|' }
+        return quantifiers <= 10 && alternations <= 8
+    }
+
     private fun compilePatternToRegex(pattern: String): Regex? {
+        if (pattern.length > MAX_REGEX_LENGTH) return null
         return try {
             if (pattern.startsWith("/") && pattern.endsWith("/") && pattern.length > 2) {
-                Regex(pattern.substring(1, pattern.length - 1), RegexOption.IGNORE_CASE)
+                val inner = pattern.substring(1, pattern.length - 1)
+                if (!isSafeRegexPattern(inner)) return null
+                Regex(inner, RegexOption.IGNORE_CASE)
             } else {
                 var p = pattern
                 val anchorStart = p.startsWith("|") && !p.startsWith("||")
@@ -519,6 +539,8 @@ class AdBlockRuleEngine {
                 if (anchorHost) p = p.removePrefix("||")
                 val anchorEnd = p.endsWith("|")
                 if (anchorEnd) p = p.removeSuffix("|")
+
+                if (p.count { it == '*' } > 8) return null
 
                 val sb = StringBuilder()
                 if (anchorStart) sb.append("^")
@@ -576,5 +598,9 @@ class AdBlockRuleEngine {
 
     companion object {
         private const val CACHE_MAGIC = 0x414B4142
+        private const val MAX_REGEX_LENGTH = 140
+        private const val MAX_PATTERN_EVAL_URL_LENGTH = 2048
+        private val NESTED_QUANTIFIER_REGEX = Regex("""\([^)]*[+*][^)]*\)[+*{]""")
+        private val ADJACENT_QUANTIFIER_REGEX = Regex("""([+*]|\{[^}]+\})\s*([+*?]|\{[^}]+\})""")
     }
 }

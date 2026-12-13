@@ -84,6 +84,8 @@ fun BrowserSettingsScreen(
     onUpdateFiltersNow: () -> Unit,
     onApplyCustomAdBlockRules: (String) -> Unit,
     onClearSiteData: (Boolean, Boolean, Boolean) -> Unit,
+    onOpenClearBrowsingData: () -> Unit = {},
+    onOpenSitePermissions: () -> Unit = {},
     onTrimMemory: () -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenProjectStudio: () -> Unit,
@@ -358,6 +360,19 @@ fun BrowserSettingsScreen(
 
                     HorizontalDivider()
                     SettingsToggleRow(
+                        title = "HTTPS-Only Mode",
+                        subtitle = "Automatically upgrade http:// pages to HTTPS and warn before insecure fallback",
+                        checked = settings.httpsOnlyModeEnabled,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(httpsOnlyModeEnabled = c) } },
+                        switchModifier = Modifier.testTag("settings_https_only_switch")
+                    )
+                    SettingsToggleRow(
+                        title = "Send Do Not Track & Global Privacy Control",
+                        subtitle = "Attach DNT: 1 and Sec-GPC: 1 headers to outgoing requests",
+                        checked = settings.sendDntAndGpcHeaders,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(sendDntAndGpcHeaders = c) } }
+                    )
+                    SettingsToggleRow(
                         title = "JavaScript",
                         subtitle = "Allow websites and userscripts to execute JavaScript",
                         checked = settings.javaScriptEnabled,
@@ -371,7 +386,7 @@ fun BrowserSettingsScreen(
                     )
                     SettingsToggleRow(
                         title = "Third-Party Cookies",
-                        subtitle = "Always disabled automatically inside Incognito tabs",
+                        subtitle = "Blocked by default across all tabs for stronger cross-site privacy",
                         checked = settings.thirdPartyCookiesEnabled,
                         onCheckedChange = { c -> onUpdateSettings { it.copy(thirdPartyCookiesEnabled = c) } }
                     )
@@ -381,7 +396,53 @@ fun BrowserSettingsScreen(
                         checked = settings.safeBrowsingEnabled,
                         onCheckedChange = { c -> onUpdateSettings { it.copy(safeBrowsingEnabled = c) } }
                     )
+                    SettingsToggleRow(
+                        title = "Clear Browsing Data on Exit",
+                        subtitle = "Automatically clear history, cookies, cache, and site storage when exiting",
+                        checked = settings.clearDataOnExit,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(clearDataOnExit = c) } }
+                    )
 
+                    HorizontalDivider()
+                    SettingsToggleRow(
+                        title = "App Lock (Biometric / Screen Lock)",
+                        subtitle = "Require authentication after leaving the app and mask app switcher previews",
+                        checked = settings.appLockEnabled,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(appLockEnabled = c) } },
+                        switchModifier = Modifier.testTag("settings_app_lock_switch")
+                    )
+                    if (settings.appLockEnabled) {
+                        Text("Auto-lock timeout", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0 to "Immediately", 60 to "1 min", 300 to "5 min", 900 to "15 min").forEach { (secs, label) ->
+                                FilterChip(
+                                    selected = settings.appLockTimeoutSeconds == secs,
+                                    onClick = { onUpdateSettings { it.copy(appLockTimeoutSeconds = secs) } },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                    SettingsToggleRow(
+                        title = "Lock Incognito Tabs",
+                        subtitle = "Require biometric or device PIN when returning to Incognito tabs",
+                        checked = settings.incognitoLockEnabled,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(incognitoLockEnabled = c) } }
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onOpenSitePermissions, modifier = Modifier.weight(1f)) {
+                            Text("Site Permissions", fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = onOpenClearBrowsingData,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_clear_browsing_data_button")
+                        ) {
+                            Text("Clear Data…", fontSize = 12.sp)
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = onTrimMemory, modifier = Modifier.weight(1f)) {
                             Text("Trim WebView RAM", fontSize = 12.sp)
@@ -390,7 +451,7 @@ fun BrowserSettingsScreen(
                             onClick = { onClearSiteData(true, true, true) },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Clear Cache & Cookies", fontSize = 12.sp)
+                            Text("Quick Clear Cache", fontSize = 12.sp)
                         }
                     }
                 }

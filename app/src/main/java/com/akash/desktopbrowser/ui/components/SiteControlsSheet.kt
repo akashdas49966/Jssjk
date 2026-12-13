@@ -49,9 +49,11 @@ fun SiteControlsBottomSheet(
     globalAdBlockEnabled: Boolean,
     siteAdBlockEnabled: Boolean,
     siteDarkModeOverride: String,
+    siteAllowInsecureContent: Boolean = false,
     tabStats: TabAdBlockStats,
     onToggleSiteAdBlock: (Boolean) -> Unit,
     onSelectSiteThemeOverride: (String) -> Unit,
+    onToggleAllowInsecureContent: (Boolean) -> Unit = {},
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -161,6 +163,33 @@ fun SiteControlsBottomSheet(
                             selected = siteDarkModeOverride == "LIGHT",
                             onClick = { onSelectSiteThemeOverride("LIGHT") },
                             label = { Text(stringResource(R.string.site_theme_light)) }
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow insecure mixed content", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Text(
+                                "Blocked by default. Enable only if trusted HTTP subresources are missing.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Switch(
+                            checked = siteAllowInsecureContent,
+                            onCheckedChange = onToggleAllowInsecureContent,
+                            modifier = Modifier.testTag("site_allow_insecure_switch")
                         )
                     }
                 }

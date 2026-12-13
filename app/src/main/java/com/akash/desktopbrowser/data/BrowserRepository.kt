@@ -75,6 +75,7 @@ class BrowserRepository(context: Context) {
     }
 
     val siteControlsFlow: Flow<List<SiteControlEntity>> = dao.observeSiteControls()
+    val sitePermissionsFlow: Flow<List<SitePermissionEntity>> = dao.observeSitePermissions()
     val userscriptsFlow: Flow<List<UserscriptEntity>> = dao.observeUserscripts()
     val installedAddonsFlow: Flow<List<InstalledAddonEntity>> = dao.observeInstalledAddons()
     val filterListsFlow: Flow<List<FilterListEntity>> = dao.observeFilterLists()
@@ -192,6 +193,11 @@ class BrowserRepository(context: Context) {
         dao.clearAllDownloads()
     }
 
+    suspend fun deleteDownloadsSince(sinceTimestamp: Long?) = withContext(Dispatchers.IO) {
+        if (sinceTimestamp == null) dao.clearAllDownloads()
+        else dao.deleteDownloadsSince(sinceTimestamp)
+    }
+
     suspend fun saveShortcut(item: ShortcutItem) = withContext(Dispatchers.IO) {
         dao.upsertShortcut(
             ShortcutEntity(item.id, item.title, item.url, item.iconType, item.sortOrder)
@@ -252,6 +258,7 @@ class BrowserRepository(context: Context) {
                 host = clean,
                 adBlockEnabled = enabled,
                 darkModeOverride = existing?.darkModeOverride ?: "AUTO",
+                allowInsecureContent = existing?.allowInsecureContent ?: false,
                 updatedAt = System.currentTimeMillis()
             )
         )
@@ -265,10 +272,53 @@ class BrowserRepository(context: Context) {
                 host = clean,
                 adBlockEnabled = existing?.adBlockEnabled ?: true,
                 darkModeOverride = overrideMode,
+                allowInsecureContent = existing?.allowInsecureContent ?: false,
                 updatedAt = System.currentTimeMillis()
             )
         )
     }
+
+    suspend fun setSiteAllowInsecureContent(host: String, allow: Boolean) = withContext(Dispatchers.IO) {
+        val clean = host.lowercase()
+        val existing = dao.getSiteControl(clean)
+        dao.upsertSiteControl(
+            SiteControlEntity(
+                host = clean,
+                adBlockEnabled = existing?.adBlockEnabled ?: true,
+                darkModeOverride = existing?.darkModeOverride ?: "AUTO",
+                allowInsecureContent = allow,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun getSitePermission(host: String, permission: String): SitePermissionEntity? =
+        withContext(Dispatchers.IO) {
+            dao.getSitePermission(host.lowercase(), permission)
+        }
+
+    suspend fun setSitePermission(host: String, permission: String, granted: Boolean) =
+        withContext(Dispatchers.IO) {
+            dao.upsertSitePermission(
+                SitePermissionEntity(
+                    host = host.lowercase(),
+                    permission = permission,
+                    granted = granted,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+
+    suspend fun revokeSitePermission(host: String, permission: String) =
+        withContext(Dispatchers.IO) {
+            dao.deleteSitePermission(host.lowercase(), permission)
+        }
+
+    suspend fun clearSitePermissionsSince(sinceTimestamp: Long?) =
+        withContext(Dispatchers.IO) {
+            if (sinceTimestamp == null) dao.clearAllSitePermissions()
+            else dao.deleteSitePermissionsSince(sinceTimestamp)
+        }
 
     suspend fun updateFilterLastUpdated(timestampMs: Long) {
         settingsStore.updateFilterLastUpdatedTimestamp(timestampMs)

@@ -60,7 +60,8 @@ object RendererRecoveryStateHelper {
             sslErrorMessage = null,
             isRendererUnresponsive = false,
             rendererTerminatedMessage = null,
-            pendingRendererRecovery = false
+            pendingRendererRecovery = false,
+            webViewGeneration = tab.webViewGeneration + 1
         )
     }
 }

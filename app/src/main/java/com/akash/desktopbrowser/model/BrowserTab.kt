@@ -123,10 +123,16 @@ data class BrowserTab(
     val canGoForward: Boolean = false,
     val errorMessage: String? = null,
     val sslErrorMessage: String? = null,
+    val sslErrorFailingUrl: String? = null,
+    val httpsUpgradeFailedUrl: String? = null,
+    val httpsFallbackOriginalUrl: String? = null,
+    val safeBrowsingWarningUrl: String? = null,
+    val safeBrowsingThreatLabel: String? = null,
     val isRendererUnresponsive: Boolean = false,
     val rendererTerminatedMessage: String? = null,
     val consecutiveRendererCrashes: Int = 0,
     val pendingRendererRecovery: Boolean = false,
+    val webViewGeneration: Int = 0,
     val zoomPercent: Int = 100,
     val sortOrder: Int = 0
 )

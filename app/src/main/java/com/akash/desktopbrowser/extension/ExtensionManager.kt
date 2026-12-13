@@ -11,6 +11,10 @@ import android.webkit.WebView
 import com.akash.desktopbrowser.data.BrowserDatabase
 import com.akash.desktopbrowser.data.InstalledAddonEntity
 import com.akash.desktopbrowser.data.UserscriptEntity
+import com.akash.desktopbrowser.security.SecureVault
+import com.akash.desktopbrowser.security.SecurityUtils
+import com.akash.desktopbrowser.security.VerifiedXpiInspection
+import com.akash.desktopbrowser.security.ZipSecurityHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,17 +25,29 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class PendingUserscriptInstall(
     val source: String,
     val metadata: ParsedUserscriptMetadata,
     val updateUrl: String
+)
+
+data class PendingUserscriptUpdate(
+    val existing: UserscriptEntity,
+    val candidate: PendingUserscriptInstall,
+    val diffSummary: String
 )
 
 data class FirefoxAddonCatalogItem(
@@ -48,9 +64,12 @@ data class FirefoxAddonCatalogItem(
 class ExtensionManager(private val context: Context) {
 
     private val dao = BrowserDatabase.getInstance(context).browserDao()
-    private val gmStoragePrefs = context.getSharedPreferences("akash_gm_storage", Context.MODE_PRIVATE)
+    private val legacyGmPrefs = context.getSharedPreferences("akash_gm_storage", Context.MODE_PRIVATE)
+    private val gmVault = SecureVault(context, "akash_gm_storage_secure")
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val approvedConnectHosts = ConcurrentHashMap<String, MutableSet<String>>()
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -68,10 +87,22 @@ class ExtensionManager(private val context: Context) {
 
     init {
         scope.launch {
+            migrateLegacyGmPrefsIfPresent()
             dao.observeUserscripts().collect { scripts ->
                 cachedScripts = scripts
             }
         }
+    }
+
+    private fun migrateLegacyGmPrefsIfPresent() {
+        val legacyEntries = legacyGmPrefs.all
+        if (legacyEntries.isEmpty()) return
+        legacyEntries.forEach { (k, v) ->
+            if (v is String && gmVault.getString(k) == null) {
+                gmVault.putString(k, v)
+            }
+        }
+        legacyGmPrefs.edit().clear().apply()
     }
 
     fun isUserscriptUrl(url: String): Boolean {
@@ -82,20 +113,24 @@ class ExtensionManager(private val context: Context) {
     suspend fun fetchUserscriptFromUrl(url: String): Result<PendingUserscriptInstall> =
         withContext(Dispatchers.IO) {
             runCatching {
+                require(SecurityUtils.isHttpsUrl(url)) {
+                    "Remote userscripts must use an HTTPS URL for security."
+                }
                 val request = Request.Builder()
                     .url(url)
                     .header("User-Agent", "AkashDesktopBrowser/2.0")
                     .build()
                 val source = httpClient.newCall(request).execute().use { res ->
                     if (!res.isSuccessful) error("HTTP ${res.code} fetching userscript")
-                    res.body?.string() ?: error("Empty userscript response")
+                    readBoundedText(res, SecurityUtils.MAX_USERSCRIPT_BYTES)
                 }
+                require(source.isNotBlank()) { "Empty userscript response" }
                 val fallback = Uri.parse(url).lastPathSegment?.removeSuffix(".user.js") ?: "Userscript"
                 val meta = UserscriptMetadataParser.parse(source, fallbackName = fallback)
                 PendingUserscriptInstall(
                     source = source,
                     metadata = meta,
-                    updateUrl = meta.updateUrl.ifBlank { url }
+                    updateUrl = meta.updateUrl.takeIf { SecurityUtils.isHttpsUrl(it) } ?: url
                 )
             }
         }
@@ -103,8 +138,8 @@ class ExtensionManager(private val context: Context) {
     suspend fun readUserscriptFromUri(uri: Uri): Result<PendingUserscriptInstall> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val source = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
-                    it.readText()
+                val source = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    readStreamBounded(stream, SecurityUtils.MAX_USERSCRIPT_BYTES)
                 } ?: error("Unable to open selected userscript file")
                 val meta = UserscriptMetadataParser.parse(source)
                 PendingUserscriptInstall(
@@ -116,6 +151,9 @@ class ExtensionManager(private val context: Context) {
         }
 
     fun prepareUserscriptFromCode(source: String): PendingUserscriptInstall {
+        require(source.toByteArray(Charsets.UTF_8).size <= SecurityUtils.MAX_USERSCRIPT_BYTES) {
+            "Userscript source exceeds 2 MB limit"
+        }
         val meta = UserscriptMetadataParser.parse(source)
         return PendingUserscriptInstall(
             source = source,
@@ -143,6 +181,7 @@ class ExtensionManager(private val context: Context) {
                 runAt = meta.runAt,
                 grants = meta.grants.joinToString("\n"),
                 requires = meta.requires.joinToString("\n"),
+                connects = meta.connects.joinToString("\n"),
                 updateUrl = pending.updateUrl,
                 installedAt = System.currentTimeMillis()
             )
@@ -156,24 +195,47 @@ class ExtensionManager(private val context: Context) {
         }
 
     suspend fun deleteUserscript(id: String) = withContext(Dispatchers.IO) {
+        approvedConnectHosts.remove(id)
         dao.deleteUserscript(id)
     }
 
-    suspend fun checkForUserscriptUpdates(): Result<Int> = withContext(Dispatchers.IO) {
+    /**
+     * Checks remote HTTPS update URLs and returns pending updates with a line diff summary
+     * instead of silently overwriting installed userscripts.
+     */
+    suspend fun checkForUserscriptUpdates(): Result<List<PendingUserscriptUpdate>> = withContext(Dispatchers.IO) {
         runCatching {
-            val scripts = dao.getAllUserscripts().filter { it.updateUrl.isNotBlank() }
-            var updatedCount = 0
+            val scripts = dao.getAllUserscripts().filter { SecurityUtils.isHttpsUrl(it.updateUrl) }
+            val candidates = mutableListOf<PendingUserscriptUpdate>()
             scripts.forEach { script ->
                 fetchUserscriptFromUrl(script.updateUrl).onSuccess { candidate ->
                     if (candidate.metadata.version != script.version || candidate.source != script.source) {
-                        installUserscript(candidate, existingId = script.id)
-                        updatedCount++
+                        candidates.add(
+                            PendingUserscriptUpdate(
+                                existing = script,
+                                candidate = candidate,
+                                diffSummary = buildDiffSummary(
+                                    oldVersion = script.version,
+                                    newVersion = candidate.metadata.version,
+                                    oldSource = script.source,
+                                    newSource = candidate.source,
+                                    oldGrants = script.grants.lines().filter { it.isNotBlank() },
+                                    newGrants = candidate.metadata.grants
+                                )
+                            )
+                        )
                     }
                 }
             }
-            updatedCount
+            candidates
         }
     }
+
+    suspend fun approveUserscriptUpdate(update: PendingUserscriptUpdate): UserscriptEntity =
+        installUserscript(update.candidate, existingId = update.existing.id)
+
+    fun hasMatchingEnabledScripts(url: String): Boolean =
+        getMatchingScripts(url, runAt = null).isNotEmpty()
 
     fun getMatchingScripts(url: String, runAt: String? = null): List<UserscriptEntity> {
         return cachedScripts.filter { script ->
@@ -187,7 +249,11 @@ class ExtensionManager(private val context: Context) {
         }
     }
 
-    fun buildWrappedInjectionJs(script: UserscriptEntity, bridgeToken: String): String {
+    fun buildWrappedInjectionJs(
+        script: UserscriptEntity,
+        bridgeToken: String,
+        expectedOrigin: String = ""
+    ): String {
         val grants = script.grants.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         val requiresCode = script.requires.lines()
             .map { it.trim() }
@@ -216,11 +282,15 @@ class ExtensionManager(private val context: Context) {
 
         val idLit = JSONObject.quote(script.id)
         val tokenLit = JSONObject.quote(bridgeToken)
+        val originLit = JSONObject.quote(expectedOrigin)
         val usesUnsafe = "unsafeWindow" in grants
 
         return """
             (function() {
               try {
+                if (window.top !== window.self) return;
+                var __expOrigin = $originLit;
+                if (__expOrigin && window.location && window.location.origin && window.location.origin !== __expOrigin) return;
                 var __sid = $idLit;
                 var __tok = $tokenLit;
                 var GM_info = $infoJson;
@@ -286,6 +356,8 @@ class ExtensionManager(private val context: Context) {
     fun attachGmBridge(
         webView: WebView,
         bridgeToken: String,
+        mainFrameUrlProvider: () -> String,
+        onConnectConfirm: (scriptName: String, scriptId: String, targetHost: String, onDecision: (Boolean) -> Unit) -> Unit = { _, _, _, cb -> cb(false) },
         onOpenTab: (String) -> Unit,
         onNotify: (String) -> Unit
     ) {
@@ -295,8 +367,14 @@ class ExtensionManager(private val context: Context) {
                 webView = webView,
                 expectedToken = bridgeToken,
                 httpClient = httpClient,
-                prefs = gmStoragePrefs,
+                vault = gmVault,
                 mainHandler = mainHandler,
+                mainFrameUrlProvider = mainFrameUrlProvider,
+                approvedHostsLookup = { sid -> approvedConnectHosts[sid]?.toSet().orEmpty() },
+                approveHostForScript = { sid, host ->
+                    approvedConnectHosts.getOrPut(sid) { ConcurrentHashMap.newKeySet() }.add(host.lowercase())
+                },
+                onConnectConfirm = onConnectConfirm,
                 onOpenTab = onOpenTab,
                 onNotify = onNotify,
                 scriptLookup = { sid -> cachedScripts.firstOrNull { it.id == sid } }
@@ -305,7 +383,7 @@ class ExtensionManager(private val context: Context) {
         )
     }
 
-    // --- Firefox Add-ons (AMO API & catalog) ---
+    // --- Firefox Add-ons (AMO API & catalog, origin-pinned & XPI signature verified) ---
 
     fun getCuratedFirefoxAddons(): List<FirefoxAddonCatalogItem> = listOf(
         FirefoxAddonCatalogItem(
@@ -362,13 +440,14 @@ class ExtensionManager(private val context: Context) {
                 if (clean.isEmpty()) return@runCatching getCuratedFirefoxAddons()
                 val encoded = URLEncoder.encode(clean, "UTF-8")
                 val url = "https://addons.mozilla.org/api/v5/addons/search/?q=$encoded&app=android&type=extension&page_size=12"
+                require(SecurityUtils.isMozillaAddonOrigin(url))
                 val request = Request.Builder()
                     .url(url)
                     .header("User-Agent", "AkashDesktopBrowser/2.0")
                     .build()
                 val jsonText = httpClient.newCall(request).execute().use { res ->
                     if (!res.isSuccessful) error("AMO API HTTP ${res.code}")
-                    res.body?.string() ?: error("Empty AMO response")
+                    readBoundedText(res, SecurityUtils.MAX_USERSCRIPT_BYTES)
                 }
                 val root = JSONObject(jsonText)
                 val results = root.optJSONArray("results") ?: return@runCatching emptyList()
@@ -389,6 +468,8 @@ class ExtensionManager(private val context: Context) {
                                 }
                             }
                         }
+                        val homeUrl = item.optString("url")
+                        val dlUrl = fileObj?.optString("url").orEmpty()
                         add(
                             FirefoxAddonCatalogItem(
                                 id = guid,
@@ -397,8 +478,8 @@ class ExtensionManager(private val context: Context) {
                                 summary = summary,
                                 version = version,
                                 permissions = perms.ifEmpty { listOf("Standard WebExtension API access") },
-                                homepageUrl = item.optString("url"),
-                                downloadUrl = fileObj?.optString("url").orEmpty()
+                                homepageUrl = if (SecurityUtils.isMozillaAddonOrigin(homeUrl)) homeUrl else "",
+                                downloadUrl = if (SecurityUtils.isMozillaAddonOrigin(dlUrl)) dlUrl else ""
                             )
                         )
                     }
@@ -407,6 +488,12 @@ class ExtensionManager(private val context: Context) {
         }
 
     suspend fun installFirefoxAddon(item: FirefoxAddonCatalogItem) = withContext(Dispatchers.IO) {
+        require(item.homepageUrl.isBlank() || SecurityUtils.isMozillaAddonOrigin(item.homepageUrl)) {
+            "Add-on homepage URL must belong to Mozilla Add-ons (addons.mozilla.org)."
+        }
+        require(item.downloadUrl.isBlank() || SecurityUtils.isMozillaAddonOrigin(item.downloadUrl)) {
+            "Add-on download URL must belong to Mozilla Add-ons CDN."
+        }
         dao.upsertInstalledAddon(
             InstalledAddonEntity(
                 id = item.id,
@@ -421,6 +508,9 @@ class ExtensionManager(private val context: Context) {
             )
         )
     }
+
+    fun verifyXpiArchive(inputStream: InputStream): VerifiedXpiInspection =
+        ZipSecurityHelper.inspectSignedXpiArchive(inputStream)
 
     suspend fun setAddonEnabled(addon: InstalledAddonEntity, enabled: Boolean) =
         withContext(Dispatchers.IO) {
@@ -445,17 +535,72 @@ class ExtensionManager(private val context: Context) {
     }
 
     private fun cacheRequiredLibrary(url: String) {
+        if (!SecurityUtils.isHttpsUrl(url)) return
         try {
             val out = File(requireCacheDir, "${url.hashCode()}.js")
             if (out.exists() && out.length() > 0L) return
             val req = Request.Builder().url(url).build()
             httpClient.newCall(req).execute().use { res ->
                 if (res.isSuccessful) {
-                    res.body?.string()?.let { out.writeText(it) }
+                    val code = readBoundedText(res, SecurityUtils.MAX_USERSCRIPT_BYTES)
+                    if (code.isNotBlank()) {
+                        out.writeText(code)
+                    }
                 }
             }
         } catch (_: Exception) {
         }
+    }
+
+    private fun readBoundedText(res: Response, maxBytes: Int): String {
+        val len = res.body?.contentLength() ?: -1L
+        if (len > maxBytes) {
+            throw SecurityException("Response exceeds max size limit (${maxBytes / (1024 * 1024)} MB)")
+        }
+        val stream = res.body?.byteStream() ?: return ""
+        return readStreamBounded(stream, maxBytes)
+    }
+
+    private fun readStreamBounded(stream: InputStream, maxBytes: Int): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        stream.use { inp ->
+            while (true) {
+                val read = inp.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw SecurityException("Userscript exceeds max size limit (${maxBytes / (1024 * 1024)} MB)")
+                }
+                out.write(buf, 0, read)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun buildDiffSummary(
+        oldVersion: String,
+        newVersion: String,
+        oldSource: String,
+        newSource: String,
+        oldGrants: List<String>,
+        newGrants: List<String>
+    ): String {
+        val oldLines = oldSource.lines()
+        val newLines = newSource.lines()
+        val addedLines = newLines.count { it !in oldLines }
+        val removedLines = oldLines.count { it !in newLines }
+        val newPermissions = newGrants.filter { it !in oldGrants }
+        return buildString {
+            appendLine("Version: $oldVersion -> $newVersion")
+            appendLine("Changes: +$addedLines added / -$removedLines removed lines")
+            if (newPermissions.isNotEmpty()) {
+                appendLine("New permissions requested: ${newPermissions.joinToString()}")
+            } else {
+                appendLine("Permissions unchanged")
+            }
+        }.trim()
     }
 
     companion object {
@@ -469,59 +614,80 @@ private class AkashGmJsBridge(
     private val webView: WebView,
     private val expectedToken: String,
     private val httpClient: OkHttpClient,
-    private val prefs: android.content.SharedPreferences,
+    private val vault: SecureVault,
     private val mainHandler: Handler,
+    private val mainFrameUrlProvider: () -> String,
+    private val approvedHostsLookup: (String) -> Set<String>,
+    private val approveHostForScript: (String, String) -> Unit,
+    private val onConnectConfirm: (String, String, String, (Boolean) -> Unit) -> Unit,
     private val onOpenTab: (String) -> Unit,
     private val onNotify: (String) -> Unit,
     private val scriptLookup: (String) -> UserscriptEntity?
 ) {
 
-    private fun isAuthorized(token: String, scriptId: String, requiredGrant: String? = null): Boolean {
-        if (token != expectedToken) return false
-        val script = scriptLookup(scriptId) ?: return false
-        if (!script.enabled) return false
-        if (requiredGrant == null) return true
-        val grants = script.grants.lines().map { it.trim() }.toSet()
-        return grants.isEmpty() || requiredGrant in grants
+    private fun authorizeCall(token: String, scriptId: String, requiredGrant: String? = null): UserscriptEntity? {
+        if (token.isBlank() || token != expectedToken) return null
+        if (scriptId.isBlank() || scriptId.length > 128) return null
+        val script = scriptLookup(scriptId) ?: return null
+        if (!script.enabled) return null
+
+        val currentUrl = mainFrameUrlProvider()
+        if (!SecurityUtils.isHttpOrHttpsUrl(currentUrl)) return null
+        val originMatchesScript = UserscriptMetadataParser.matchesUrl(
+            url = currentUrl,
+            matches = script.matches.lines().filter { it.isNotBlank() },
+            excludes = script.excludes.lines().filter { it.isNotBlank() }
+        )
+        if (!originMatchesScript) return null
+
+        if (requiredGrant != null) {
+            val grants = script.grants.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            if (grants.isNotEmpty() && requiredGrant !in grants) return null
+        }
+        return script
     }
 
     @JavascriptInterface
     fun gmGetValue(token: String, scriptId: String, key: String): String {
-        if (!isAuthorized(token, scriptId, "GM_getValue")) return "__AKASH_UNSET__"
-        return prefs.getString("${scriptId}::$key", "__AKASH_UNSET__") ?: "__AKASH_UNSET__"
+        if (key.isBlank() || key.length > 256) return "__AKASH_UNSET__"
+        if (authorizeCall(token, scriptId, "GM_getValue") == null) return "__AKASH_UNSET__"
+        return vault.getString("${scriptId}::$key", "__AKASH_UNSET__") ?: "__AKASH_UNSET__"
     }
 
     @JavascriptInterface
     fun gmSetValue(token: String, scriptId: String, key: String, serializedValue: String) {
-        if (!isAuthorized(token, scriptId, "GM_setValue")) return
-        prefs.edit().putString("${scriptId}::$key", serializedValue).apply()
+        if (key.isBlank() || key.length > 256 || serializedValue.length > 1_048_576) return
+        if (authorizeCall(token, scriptId, "GM_setValue") == null) return
+        vault.putString("${scriptId}::$key", serializedValue)
     }
 
     @JavascriptInterface
     fun gmDeleteValue(token: String, scriptId: String, key: String) {
-        if (!isAuthorized(token, scriptId, "GM_deleteValue")) return
-        prefs.edit().remove("${scriptId}::$key").apply()
+        if (key.isBlank() || key.length > 256) return
+        if (authorizeCall(token, scriptId, "GM_deleteValue") == null) return
+        vault.remove("${scriptId}::$key")
     }
 
     @JavascriptInterface
     fun gmListValues(token: String, scriptId: String): String {
-        if (!isAuthorized(token, scriptId, "GM_listValues")) return "[]"
-        val prefix = "${scriptId}::"
-        val keys = prefs.all.keys.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+        if (authorizeCall(token, scriptId, "GM_listValues") == null) return "[]"
+        val keys = vault.keysWithPrefix("${scriptId}::")
         return JSONArray(keys).toString()
     }
 
     @JavascriptInterface
     fun gmOpenInTab(token: String, scriptId: String, url: String, @Suppress("UNUSED_PARAMETER") inBackground: Boolean) {
-        if (!isAuthorized(token, scriptId, "GM_openInTab")) return
-        if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+        if (url.length > SecurityUtils.MAX_URL_LENGTH) return
+        if (authorizeCall(token, scriptId, "GM_openInTab") == null) return
+        if (SecurityUtils.isHttpOrHttpsUrl(url)) {
             mainHandler.post { onOpenTab(url) }
         }
     }
 
     @JavascriptInterface
     fun gmSetClipboard(token: String, scriptId: String, text: String) {
-        if (!isAuthorized(token, scriptId, "GM_setClipboard")) return
+        if (text.length > 262_144) return
+        if (authorizeCall(token, scriptId, "GM_setClipboard") == null) return
         mainHandler.post {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Userscript Clipboard", text))
@@ -530,21 +696,59 @@ private class AkashGmJsBridge(
 
     @JavascriptInterface
     fun gmNotification(token: String, scriptId: String, title: String, text: String) {
-        if (!isAuthorized(token, scriptId, "GM_notification")) return
+        if (title.length > 256 || text.length > 2048) return
+        if (authorizeCall(token, scriptId, "GM_notification") == null) return
         mainHandler.post { onNotify("$title: $text") }
     }
 
     @JavascriptInterface
     fun gmXmlHttpRequest(token: String, scriptId: String, reqId: String, detailsJson: String) {
-        if (!isAuthorized(token, scriptId, "GM_xmlhttpRequest")) return
+        if (reqId.length > 128 || detailsJson.length > 1_048_576) return
+        val script = authorizeCall(token, scriptId, "GM_xmlhttpRequest") ?: return
+        val pageHost = SecurityUtils.extractHost(mainFrameUrlProvider())
+
         Thread {
             try {
                 val obj = JSONObject(detailsJson)
-                val targetUrl = obj.getString("url")
-                if (!targetUrl.startsWith("http://", true) && !targetUrl.startsWith("https://", true)) {
+                val targetUrl = obj.getString("url").trim()
+                if (targetUrl.length > SecurityUtils.MAX_URL_LENGTH) {
+                    dispatchXhrError(reqId, "Target URL exceeds allowed length")
                     return@Thread
                 }
+                if (!SecurityUtils.isHttpsUrl(targetUrl)) {
+                    dispatchXhrError(reqId, "Blocked non-HTTPS GM_xmlhttpRequest URL")
+                    return@Thread
+                }
+                val targetHost = SecurityUtils.extractHost(targetUrl)
+                val declaredConnects = script.connects.lines().filter { it.isNotBlank() }
+                val allowed = UserscriptMetadataParser.isConnectHostAllowed(
+                    targetUrl = targetUrl,
+                    pageHost = pageHost,
+                    declaredConnects = declaredConnects,
+                    approvedHosts = approvedHostsLookup(script.id)
+                )
+                if (!allowed) {
+                    val userApproved = AtomicBoolean(false)
+                    val latch = CountDownLatch(1)
+                    mainHandler.post {
+                        onConnectConfirm(script.name, script.id, targetHost) { granted ->
+                            userApproved.set(granted)
+                            latch.countDown()
+                        }
+                    }
+                    latch.await(60, TimeUnit.SECONDS)
+                    if (!userApproved.get()) {
+                        dispatchXhrError(reqId, "Blocked undeclared @connect host: $targetHost")
+                        return@Thread
+                    }
+                    approveHostForScript(script.id, targetHost)
+                }
+
                 val method = obj.optString("method", "GET").uppercase()
+                if (method !in ALLOWED_METHODS) {
+                    dispatchXhrError(reqId, "Unsupported HTTP method: $method")
+                    return@Thread
+                }
                 val headersObj = obj.optJSONObject("headers")
                 val dataStr = if (obj.isNull("data")) null else obj.optString("data")
 
@@ -553,7 +757,9 @@ private class AkashGmJsBridge(
                     val keys = headersObj.keys()
                     while (keys.hasNext()) {
                         val h = keys.next()
-                        builder.header(h, headersObj.optString(h))
+                        if (h.length <= 128 && headersObj.optString(h).length <= 4096) {
+                            builder.header(h, headersObj.optString(h))
+                        }
                     }
                 }
                 val body = if (method == "POST" || method == "PUT" || method == "PATCH") {
@@ -562,7 +768,7 @@ private class AkashGmJsBridge(
                 builder.method(method, body)
 
                 httpClient.newCall(builder.build()).execute().use { res ->
-                    val respText = res.body?.string().orEmpty()
+                    val respText = res.body?.string().orEmpty().take(SecurityUtils.MAX_USERSCRIPT_BYTES)
                     val payload = JSONObject().apply {
                         put("status", res.code)
                         put("statusText", res.message)
@@ -583,21 +789,27 @@ private class AkashGmJsBridge(
                     mainHandler.post { webView.evaluateJavascript(dispatchJs, null) }
                 }
             } catch (e: Exception) {
-                val errPayload = JSONObject().apply {
-                    put("error", e.message ?: "Request failed")
-                }.toString()
-                val dispatchJs = """
-                    (function() {
-                      var map = window.__akashGmCallbacks;
-                      if (map && map[${JSONObject.quote(reqId)}]) {
-                        var d = map[${JSONObject.quote(reqId)}];
-                        delete map[${JSONObject.quote(reqId)}];
-                        if (typeof d.onerror === 'function') d.onerror($errPayload);
-                      }
-                    })();
-                """.trimIndent()
-                mainHandler.post { webView.evaluateJavascript(dispatchJs, null) }
+                dispatchXhrError(reqId, e.message ?: "Request failed")
             }
         }.start()
+    }
+
+    private fun dispatchXhrError(reqId: String, message: String) {
+        val errPayload = JSONObject().apply { put("error", message) }.toString()
+        val dispatchJs = """
+            (function() {
+              var map = window.__akashGmCallbacks;
+              if (map && map[${JSONObject.quote(reqId)}]) {
+                var d = map[${JSONObject.quote(reqId)}];
+                delete map[${JSONObject.quote(reqId)}];
+                if (typeof d.onerror === 'function') d.onerror($errPayload);
+              }
+            })();
+        """.trimIndent()
+        mainHandler.post { webView.evaluateJavascript(dispatchJs, null) }
+    }
+
+    companion object {
+        private val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
     }
 }

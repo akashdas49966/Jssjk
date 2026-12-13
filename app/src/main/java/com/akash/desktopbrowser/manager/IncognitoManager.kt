@@ -1,6 +1,7 @@
 package com.akash.desktopbrowser.manager
 
 import android.webkit.CookieManager
+import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
@@ -20,7 +21,7 @@ class IncognitoManager {
         }
     }
 
-    fun endIncognitoSessionIfNoTabsLeft(remainingIncognitoTabs: Int) {
+    fun endIncognitoSessionIfNoTabsLeft(remainingIncognitoTabs: Int, lastClosedWebView: WebView? = null) {
         if (remainingIncognitoTabs > 0) return
         if (isMultiProfileSupported) {
             try {
@@ -30,7 +31,12 @@ class IncognitoManager {
         } else {
             try {
                 CookieManager.getInstance().removeSessionCookies(null)
+                CookieManager.getInstance().removeAllCookies(null)
                 CookieManager.getInstance().flush()
+                WebStorage.getInstance().deleteAllData()
+                lastClosedWebView?.clearCache(true)
+                lastClosedWebView?.clearFormData()
+                lastClosedWebView?.clearHistory()
             } catch (_: Exception) {
             }
         }

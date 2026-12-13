@@ -1,17 +1,19 @@
 package com.akash.desktopbrowser.viewmodel
 
+import android.Manifest
 import android.app.Application
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.View
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.R
 import com.akash.desktopbrowser.adblock.AdBlockFilterUpdateWorker
 import com.akash.desktopbrowser.adblock.AdBlockManager
 import com.akash.desktopbrowser.adblock.TabAdBlockStats
@@ -25,6 +27,7 @@ import com.akash.desktopbrowser.data.InstalledAddonEntity
 import com.akash.desktopbrowser.data.ProjectExportRepository
 import com.akash.desktopbrowser.data.ProjectFileEntry
 import com.akash.desktopbrowser.data.SiteControlEntity
+import com.akash.desktopbrowser.data.SitePermissionEntity
 import com.akash.desktopbrowser.data.UserscriptEntity
 import com.akash.desktopbrowser.data.ValidationReport
 import com.akash.desktopbrowser.engine.BrowserWebViewPool
@@ -33,6 +36,7 @@ import com.akash.desktopbrowser.engine.WebEngineCallbacks
 import com.akash.desktopbrowser.extension.ExtensionManager
 import com.akash.desktopbrowser.extension.FirefoxAddonCatalogItem
 import com.akash.desktopbrowser.extension.PendingUserscriptInstall
+import com.akash.desktopbrowser.extension.PendingUserscriptUpdate
 import com.akash.desktopbrowser.manager.BookmarkManager
 import com.akash.desktopbrowser.manager.BrowserDownloadManager
 import com.akash.desktopbrowser.manager.BrowserTabManager
@@ -45,13 +49,16 @@ import com.akash.desktopbrowser.model.BrowserEngineType
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.BrowserTab
 import com.akash.desktopbrowser.model.DownloadItem
+import com.akash.desktopbrowser.model.DownloadState
 import com.akash.desktopbrowser.model.HistoryClearRange
 import com.akash.desktopbrowser.model.HomepageBackground
-import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.model.ShortcutItem
 import com.akash.desktopbrowser.model.SuggestionItem
 import com.akash.desktopbrowser.model.WebsiteDarkMode
 import com.akash.desktopbrowser.navigation.NavigationController
+import com.akash.desktopbrowser.security.SecurityUtils
+import com.akash.desktopbrowser.security.UrlNavigationPolicy
+import com.example.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +67,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -82,6 +90,8 @@ enum class BrowserModal {
     GOOGLE_APPS,
     INCOGNITO_INFO,
     SECURITY_INFO,
+    CLEAR_BROWSING_DATA,
+    SITE_PERMISSIONS,
     PROJECT_STUDIO
 }
 
@@ -104,6 +114,39 @@ data class ProjectStudioState(
     val lastZipExportMessage: String? = null,
     val shareableZipFile: File? = null,
     val logs: List<BuildLogEntry> = emptyList()
+)
+
+data class ExternalSchemePrompt(
+    val tabId: String,
+    val scheme: String,
+    val url: String
+)
+
+data class SitePermissionPrompt(
+    val tabId: String,
+    val host: String,
+    val origin: String?,
+    val permissions: List<String>,
+    val isGeolocation: Boolean,
+    val webPermissionRequest: PermissionRequest? = null,
+    val geoCallback: GeolocationPermissions.Callback? = null
+)
+
+data class RiskyDownloadPrompt(
+    val url: String,
+    val userAgent: String,
+    val fileName: String,
+    val mimeType: String,
+    val contentLength: Long,
+    val sourceHost: String,
+    val isIncognito: Boolean
+)
+
+data class UserscriptConnectPrompt(
+    val scriptName: String,
+    val scriptId: String,
+    val targetHost: String,
+    val onDecision: (Boolean) -> Unit
 )
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
@@ -132,6 +175,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    val hasIncognitoTabs: StateFlow<Boolean> = tabs
+        .map { list -> list.any { it.isIncognito } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     val folders = bookmarkManager.foldersFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val bookmarks = bookmarkManager.bookmarksFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val history = historyManager.historyFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -139,6 +186,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val siteControls: StateFlow<List<SiteControlEntity>> =
         repository.siteControlsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val sitePermissions: StateFlow<List<SitePermissionEntity>> =
+        repository.sitePermissionsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val userscripts: StateFlow<List<UserscriptEntity>> =
         extensionManager.userscriptsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -192,6 +242,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _pendingUserscriptInstall = MutableStateFlow<PendingUserscriptInstall?>(null)
     val pendingUserscriptInstall: StateFlow<PendingUserscriptInstall?> = _pendingUserscriptInstall.asStateFlow()
 
+    private val _pendingUserscriptUpdates = MutableStateFlow<List<PendingUserscriptUpdate>>(emptyList())
+    val pendingUserscriptUpdates: StateFlow<List<PendingUserscriptUpdate>> = _pendingUserscriptUpdates.asStateFlow()
+
     private val _editingUserscript = MutableStateFlow<UserscriptEntity?>(null)
     val editingUserscript: StateFlow<UserscriptEntity?> = _editingUserscript.asStateFlow()
 
@@ -207,13 +260,38 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _studioState = MutableStateFlow(ProjectStudioState())
     val studioState: StateFlow<ProjectStudioState> = _studioState.asStateFlow()
 
+    // Phase 7 Security Prompts & App Lock States
+    private val _pendingExternalSchemePrompt = MutableStateFlow<ExternalSchemePrompt?>(null)
+    val pendingExternalSchemePrompt: StateFlow<ExternalSchemePrompt?> = _pendingExternalSchemePrompt.asStateFlow()
+
+    private val _pendingSitePermissionPrompt = MutableStateFlow<SitePermissionPrompt?>(null)
+    val pendingSitePermissionPrompt: StateFlow<SitePermissionPrompt?> = _pendingSitePermissionPrompt.asStateFlow()
+
+    private val _pendingRiskyDownload = MutableStateFlow<RiskyDownloadPrompt?>(null)
+    val pendingRiskyDownload: StateFlow<RiskyDownloadPrompt?> = _pendingRiskyDownload.asStateFlow()
+
+    private val _pendingApkInstall = MutableStateFlow<DownloadItem?>(null)
+    val pendingApkInstall: StateFlow<DownloadItem?> = _pendingApkInstall.asStateFlow()
+
+    private val _pendingConnectPrompt = MutableStateFlow<UserscriptConnectPrompt?>(null)
+    val pendingConnectPrompt: StateFlow<UserscriptConnectPrompt?> = _pendingConnectPrompt.asStateFlow()
+
+    private val _isAppLocked = MutableStateFlow(false)
+    val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
+
+    private val _requiresIncognitoUnlock = MutableStateFlow(false)
+    val requiresIncognitoUnlock: StateFlow<Boolean> = _requiresIncognitoUnlock.asStateFlow()
+
     var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
     var pendingFileChooserAction: ((ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean)? = null
     var onEnterFullscreenAction: ((View, WebChromeClient.CustomViewCallback) -> Unit)? = null
     var onExitFullscreenAction: (() -> Unit)? = null
+    var onRequestAndroidPermissions: ((permissions: List<String>, onResult: (Boolean) -> Unit) -> Unit)? = null
+    var onRequestBiometricUnlock: ((title: String, subtitle: String, onResult: (Boolean) -> Unit) -> Unit)? = null
 
     private var suggestJob: Job? = null
     private var lastLoadedCustomBgUrl: String = ""
+    private var lastBackgroundedAtMs: Long = 0L
 
     @Volatile
     private var isActivityForeground: Boolean = true
@@ -236,6 +314,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     progress = 15,
                     errorMessage = null,
                     sslErrorMessage = null,
+                    sslErrorFailingUrl = null,
+                    httpsUpgradeFailedUrl = null,
+                    httpsFallbackOriginalUrl = null,
+                    safeBrowsingWarningUrl = null,
+                    safeBrowsingThreatLabel = null,
                     isRendererUnresponsive = false,
                     rendererTerminatedMessage = null,
                     pendingRendererRecovery = false
@@ -293,9 +376,112 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        override fun onSslError(tabId: String, message: String) {
+        override fun onSslError(tabId: String, message: String, failingUrl: String) {
             tabManager.updateTab(tabId) {
-                it.copy(isLoading = false, sslErrorMessage = message)
+                it.copy(
+                    isLoading = false,
+                    sslErrorMessage = message,
+                    sslErrorFailingUrl = failingUrl
+                )
+            }
+        }
+
+        override fun onHttpsUpgradeFailed(tabId: String, upgradedHttpsUrl: String, originalHttpUrl: String) {
+            tabManager.updateTab(tabId) {
+                it.copy(
+                    isLoading = false,
+                    httpsUpgradeFailedUrl = upgradedHttpsUrl,
+                    httpsFallbackOriginalUrl = originalHttpUrl
+                )
+            }
+        }
+
+        override fun onSafeBrowsingHit(tabId: String, url: String, threatLabel: String) {
+            tabManager.updateTab(tabId) {
+                it.copy(
+                    isLoading = false,
+                    safeBrowsingWarningUrl = url,
+                    safeBrowsingThreatLabel = threatLabel
+                )
+            }
+        }
+
+        override fun onConfirmExternalScheme(tabId: String, scheme: String, url: String) {
+            _pendingExternalSchemePrompt.value = ExternalSchemePrompt(tabId = tabId, scheme = scheme, url = url)
+        }
+
+        override fun onNavigationBlocked(tabId: String, reason: String) {
+            _toastMessage.value = reason
+        }
+
+        override fun onSitePermissionRequest(
+            tabId: String,
+            originHost: String,
+            permissions: List<String>,
+            request: PermissionRequest
+        ) {
+            viewModelScope.launch {
+                val decisions = permissions.map { perm ->
+                    perm to repository.getSitePermission(originHost, perm)
+                }
+                if (decisions.any { it.second?.granted == false }) {
+                    request.deny()
+                    return@launch
+                }
+                if (decisions.all { it.second?.granted == true }) {
+                    val androidPerms = mapSitePermsToAndroidPerms(permissions)
+                    val dispatcher = onRequestAndroidPermissions
+                    if (androidPerms.isNotEmpty() && dispatcher != null) {
+                        dispatcher(androidPerms) { granted ->
+                            if (granted) request.grant(request.resources) else request.deny()
+                        }
+                    } else {
+                        request.grant(request.resources)
+                    }
+                    return@launch
+                }
+                _pendingSitePermissionPrompt.value = SitePermissionPrompt(
+                    tabId = tabId,
+                    host = originHost,
+                    origin = request.origin?.toString(),
+                    permissions = permissions,
+                    isGeolocation = false,
+                    webPermissionRequest = request
+                )
+            }
+        }
+
+        override fun onGeolocationPermissionRequest(
+            tabId: String,
+            origin: String,
+            originHost: String,
+            callback: GeolocationPermissions.Callback
+        ) {
+            viewModelScope.launch {
+                val stored = repository.getSitePermission(originHost, "LOCATION")
+                if (stored?.granted == false) {
+                    callback.invoke(origin, false, false)
+                    return@launch
+                }
+                if (stored?.granted == true) {
+                    val dispatcher = onRequestAndroidPermissions
+                    if (dispatcher != null) {
+                        dispatcher(listOf(Manifest.permission.ACCESS_FINE_LOCATION)) { granted ->
+                            callback.invoke(origin, granted, true)
+                        }
+                    } else {
+                        callback.invoke(origin, true, true)
+                    }
+                    return@launch
+                }
+                _pendingSitePermissionPrompt.value = SitePermissionPrompt(
+                    tabId = tabId,
+                    host = originHost,
+                    origin = origin,
+                    permissions = listOf("LOCATION"),
+                    isGeolocation = true,
+                    geoCallback = callback
+                )
             }
         }
 
@@ -321,16 +507,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             userAgent: String,
             fileName: String,
             mimeType: String,
+            contentLength: Long,
+            sourceHost: String,
             isIncognito: Boolean
         ) {
-            viewModelScope.launch {
-                val res = downloadManager.enqueueDownload(url, fileName, userAgent, mimeType, isIncognito)
-                res.onSuccess {
-                    _toastMessage.value = "Downloading ${it.fileName}"
-                    _activeModal.value = BrowserModal.DOWNLOADS
-                }.onFailure { err ->
-                    _toastMessage.value = "Download failed: ${err.message ?: "Unknown error"}"
+            val safeName = SecurityUtils.sanitizeFileName(fileName)
+            val isRisky = SecurityUtils.isRiskyDownloadFile(safeName, mimeType) ||
+                contentLength >= 50L * 1024L * 1024L
+            if (isRisky) {
+                viewModelScope.launch {
+                    val resolvedLength = if (contentLength > 0L) {
+                        contentLength
+                    } else {
+                        downloadManager.probeContentLength(url, userAgent)
+                    }
+                    _pendingRiskyDownload.value = RiskyDownloadPrompt(
+                        url = url,
+                        userAgent = userAgent,
+                        fileName = safeName,
+                        mimeType = mimeType,
+                        contentLength = resolvedLength,
+                        sourceHost = sourceHost.ifBlank { SecurityUtils.extractHost(url) },
+                        isIncognito = isIncognito
+                    )
                 }
+            } else {
+                startEnqueuedDownload(url, safeName, userAgent, mimeType, isIncognito)
             }
         }
 
@@ -348,6 +550,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         override fun onUserscriptUrlDetected(url: String) {
             installUserscriptFromUrl(url)
+        }
+
+        override fun onConfirmUserscriptConnect(
+            scriptName: String,
+            scriptId: String,
+            targetHost: String,
+            onDecision: (Boolean) -> Unit
+        ) {
+            _pendingConnectPrompt.value = UserscriptConnectPrompt(
+                scriptName = scriptName,
+                scriptId = scriptId,
+                targetHost = targetHost,
+                onDecision = onDecision
+            )
         }
 
         override fun onShowFileChooser(
@@ -375,12 +591,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
 
     init {
-        appendStudioLog(BuildLogLevel.INFO, "AKASH Desktop Browser initialized; bundled project export archive ready.")
+        appendStudioLog(BuildLogLevel.INFO, "AKASH Desktop Browser initialized; security hardening & ZIP studio active.")
         AdBlockFilterUpdateWorker.schedulePeriodic(application)
 
         viewModelScope.launch {
             repository.seedDefaultsIfNeeded()
             val initialSettings = repository.settingsFlow.first()
+            if (initialSettings.appLockEnabled) {
+                _isAppLocked.value = true
+            }
             _windowControls.value = _windowControls.value.copy(
                 isCompactLayout = initialSettings.isCompactWindowLayout
             )
@@ -407,7 +626,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     isIncognito = tab?.isIncognito == true
                 )
                 val darkMap = controls.associate { it.host.lowercase() to it.darkModeOverride }
-                webViewPool.updateGlobalSettings(current, isAppDark, darkMap)
+                val insecureMap = controls.associate { it.host.lowercase() to it.allowInsecureContent }
+                webViewPool.updateGlobalSettings(current, isAppDark, darkMap, insecureMap)
 
                 if (current.homepageBackground == HomepageBackground.CUSTOM_IMAGE &&
                     current.customBackgroundUrl.isNotBlank() &&
@@ -433,8 +653,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 delay(1500L)
                 val current = _downloads.value
                 if (current.any {
-                        it.state == com.akash.desktopbrowser.model.DownloadState.DOWNLOADING ||
-                            it.state == com.akash.desktopbrowser.model.DownloadState.PENDING
+                        it.state == DownloadState.DOWNLOADING || it.state == DownloadState.PENDING
                     }
                 ) {
                     _downloads.value = downloadManager.refreshStatus(current)
@@ -547,7 +766,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun navigateFromAddressBar(rawInput: String) {
         _showSuggestions.value = false
-        val target = NavigationController.resolveInputToUrl(rawInput, settings.value)
+        val trimmed = rawInput.trim()
+        val typedScheme = SecurityUtils.extractScheme(trimmed)
+        if (typedScheme in SecurityUtils.BLOCKED_DANGEROUS_SCHEMES) {
+            _toastMessage.value = "Blocked '$typedScheme:' URL from address bar for security"
+            return
+        }
+        val target = NavigationController.resolveInputToUrl(trimmed, settings.value)
         navigateToUrl(target)
     }
 
@@ -574,27 +799,53 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun navigateToUrl(url: String) {
         _showSuggestions.value = false
-        if (extensionManager.isUserscriptUrl(url)) {
-            installUserscriptFromUrl(url)
-            return
-        }
         val tab = activeTab.value ?: return
-        tabManager.updateTab(tab.id) {
-            it.copy(
-                url = url,
-                errorMessage = null,
-                sslErrorMessage = null,
-                isRendererUnresponsive = false,
-                rendererTerminatedMessage = null,
-                pendingRendererRecovery = false
-            )
+        val policy = SecurityUtils.evaluateNavigationUrl(
+            rawUrl = url,
+            httpsOnlyModeEnabled = settings.value.httpsOnlyModeEnabled,
+            isAppAssetHost = true
+        )
+        when (policy) {
+            is UrlNavigationPolicy.Block -> {
+                _toastMessage.value = policy.reason
+                return
+            }
+            is UrlNavigationPolicy.ConfirmExternalScheme -> {
+                _pendingExternalSchemePrompt.value = ExternalSchemePrompt(tab.id, policy.scheme, policy.url)
+                return
+            }
+            is UrlNavigationPolicy.AllowWeb -> {
+                if ((policy.normalizedUrl.startsWith("http://", true) || policy.normalizedUrl.startsWith("https://", true)) &&
+                    extensionManager.isUserscriptUrl(policy.normalizedUrl)
+                ) {
+                    installUserscriptFromUrl(policy.normalizedUrl)
+                    return
+                }
+                val finalUrl = policy.normalizedUrl
+                tabManager.updateTab(tab.id) {
+                    it.copy(
+                        url = finalUrl,
+                        errorMessage = null,
+                        sslErrorMessage = null,
+                        sslErrorFailingUrl = null,
+                        httpsUpgradeFailedUrl = null,
+                        httpsFallbackOriginalUrl = null,
+                        safeBrowsingWarningUrl = null,
+                        safeBrowsingThreatLabel = null,
+                        isRendererUnresponsive = false,
+                        rendererTerminatedMessage = null,
+                        pendingRendererRecovery = false
+                    )
+                }
+                _addressInput.value = if (finalUrl == BrowserConstants.HOME_URL) "" else finalUrl
+                if (finalUrl != BrowserConstants.HOME_URL) {
+                    webViewPool.findWebView(tab.id)?.let { wv ->
+                        webViewPool.loadTabUrl(wv, tab.id, url)
+                    }
+                }
+                viewModelScope.launch { persistSession() }
+            }
         }
-        _addressInput.value = if (url == BrowserConstants.HOME_URL) "" else url
-
-        if (url != BrowserConstants.HOME_URL) {
-            webViewPool.findWebView(tab.id)?.loadUrl(url)
-        }
-        viewModelScope.launch { persistSession() }
     }
 
     fun goHome() {
@@ -604,6 +855,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun goBack(): Boolean {
         val tab = activeTab.value ?: return false
+        if (!tab.httpsUpgradeFailedUrl.isNullOrBlank() ||
+            !tab.sslErrorMessage.isNullOrBlank() ||
+            !tab.safeBrowsingWarningUrl.isNullOrBlank()
+        ) {
+            goBackFromSecurityWarning(tab.id)
+            return true
+        }
         if (tab.url == BrowserConstants.HOME_URL) return false
         val wv = webViewPool.findWebView(tab.id)
         return if (wv != null && wv.canGoBack()) {
@@ -713,6 +971,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _toastMessage.value = "Selected site data cleared"
     }
 
+    fun clearBrowsingData(
+        clearHistory: Boolean,
+        clearCookies: Boolean,
+        clearCache: Boolean,
+        clearSiteData: Boolean,
+        clearDownloads: Boolean,
+        clearSitePermissions: Boolean,
+        range: HistoryClearRange
+    ) {
+        viewModelScope.launch {
+            if (clearHistory) {
+                historyManager.clearByRange(range)
+            }
+            if (clearCookies || clearCache || clearSiteData) {
+                webViewPool.clearBrowsingData(clearCookies, clearCache, clearSiteData)
+            }
+            if (clearDownloads) {
+                val cutoff = if (range.durationMs == null) null else System.currentTimeMillis() - range.durationMs
+                repository.deleteDownloadsSince(cutoff)
+            }
+            if (clearSitePermissions) {
+                val cutoff = if (range.durationMs == null) null else System.currentTimeMillis() - range.durationMs
+                repository.clearSitePermissionsSince(cutoff)
+            }
+            _toastMessage.value = "Cleared selected browsing data (${range.label})"
+        }
+    }
+
+    fun performClearOnExitIfEnabled() {
+        if (!settings.value.clearDataOnExit) return
+        webViewPool.clearBrowsingData(clearCookies = true, clearCache = true, clearSiteData = true)
+        viewModelScope.launch {
+            historyManager.clearByRange(HistoryClearRange.ALL_TIME)
+        }
+    }
+
     fun saveShortcut(title: String, url: String) {
         val cleanUrl = NavigationController.resolveInputToUrl(url, settings.value)
         viewModelScope.launch {
@@ -731,6 +1025,61 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteShortcut(id: String) {
         viewModelScope.launch { repository.deleteShortcut(id) }
+    }
+
+    // --- Downloads & APK confirmation ---
+
+    private fun startEnqueuedDownload(
+        url: String,
+        fileName: String,
+        userAgent: String,
+        mimeType: String,
+        isIncognito: Boolean
+    ) {
+        viewModelScope.launch {
+            val res = downloadManager.enqueueDownload(url, fileName, userAgent, mimeType, isIncognito)
+            res.onSuccess {
+                _toastMessage.value = "Downloading ${it.fileName}"
+                _activeModal.value = BrowserModal.DOWNLOADS
+            }.onFailure { err ->
+                _toastMessage.value = "Download failed: ${err.message ?: "Unknown error"}"
+            }
+        }
+    }
+
+    fun confirmRiskyDownload() {
+        val pending = _pendingRiskyDownload.value ?: return
+        _pendingRiskyDownload.value = null
+        startEnqueuedDownload(
+            url = pending.url,
+            fileName = pending.fileName,
+            userAgent = pending.userAgent,
+            mimeType = pending.mimeType,
+            isIncognito = pending.isIncognito
+        )
+    }
+
+    fun dismissRiskyDownload() {
+        _pendingRiskyDownload.value = null
+        _toastMessage.value = "Download cancelled"
+    }
+
+    fun requestOpenDownloadedFile(item: DownloadItem) {
+        if (SecurityUtils.isApkFile(item.fileName, item.mimeType)) {
+            _pendingApkInstall.value = item
+        } else {
+            openDownloadedFile(item)
+        }
+    }
+
+    fun confirmApkInstall() {
+        val item = _pendingApkInstall.value ?: return
+        _pendingApkInstall.value = null
+        openDownloadedFile(item)
+    }
+
+    fun dismissApkInstall() {
+        _pendingApkInstall.value = null
     }
 
     fun openDownloadedFile(item: DownloadItem) {
@@ -756,6 +1105,161 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun clearDownloadHistory() {
         viewModelScope.launch { downloadManager.clearAllRecords() }
     }
+
+    // --- Phase 7 Security Warnings & Site Permissions ---
+
+    fun allowHttpFallbackForCurrentTab(tabId: String) {
+        val tab = tabs.value.firstOrNull { it.id == tabId } ?: return
+        val httpUrl = tab.httpsFallbackOriginalUrl ?: return
+        tabManager.updateTab(tabId) {
+            it.copy(
+                httpsUpgradeFailedUrl = null,
+                httpsFallbackOriginalUrl = null,
+                url = httpUrl
+            )
+        }
+        _addressInput.value = httpUrl
+        webViewPool.allowHttpFallbackForSessionAndLoad(tabId, httpUrl)
+    }
+
+    fun proceedPendingSslError(tabId: String) {
+        tabManager.updateTab(tabId) {
+            it.copy(sslErrorMessage = null, sslErrorFailingUrl = null, isLoading = true)
+        }
+        webViewPool.proceedPendingSslError(tabId)
+    }
+
+    fun cancelPendingSslError(tabId: String) {
+        webViewPool.cancelPendingSslError(tabId)
+        goBackFromSecurityWarning(tabId)
+    }
+
+    fun resolveSafeBrowsingWarning(tabId: String, proceed: Boolean) {
+        tabManager.updateTab(tabId) {
+            it.copy(safeBrowsingWarningUrl = null, safeBrowsingThreatLabel = null)
+        }
+        webViewPool.resolveSafeBrowsingHit(tabId, proceed)
+        if (!proceed) {
+            val wv = webViewPool.findWebView(tabId)
+            if (wv == null || !wv.canGoBack()) {
+                navigateToUrl(BrowserConstants.HOME_URL)
+            }
+        }
+    }
+
+    fun goBackFromSecurityWarning(tabId: String) {
+        webViewPool.cancelPendingSslError(tabId)
+        webViewPool.resolveSafeBrowsingHit(tabId, proceed = false)
+        tabManager.updateTab(tabId) {
+            it.copy(
+                sslErrorMessage = null,
+                sslErrorFailingUrl = null,
+                httpsUpgradeFailedUrl = null,
+                httpsFallbackOriginalUrl = null,
+                safeBrowsingWarningUrl = null,
+                safeBrowsingThreatLabel = null
+            )
+        }
+        val wv = webViewPool.findWebView(tabId)
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+        } else {
+            navigateToUrl(BrowserConstants.HOME_URL)
+        }
+    }
+
+    fun confirmExternalScheme() {
+        val prompt = _pendingExternalSchemePrompt.value ?: return
+        _pendingExternalSchemePrompt.value = null
+        webViewPool.launchConfirmedExternalUri(prompt.tabId, prompt.url)
+    }
+
+    fun dismissExternalScheme() {
+        _pendingExternalSchemePrompt.value = null
+    }
+
+    fun resolveSitePermissionPrompt(allow: Boolean, rememberDecision: Boolean) {
+        val prompt = _pendingSitePermissionPrompt.value ?: return
+        _pendingSitePermissionPrompt.value = null
+
+        if (!allow) {
+            if (rememberDecision) {
+                viewModelScope.launch {
+                    prompt.permissions.forEach { perm ->
+                        repository.setSitePermission(prompt.host, perm, granted = false)
+                    }
+                }
+            }
+            if (prompt.isGeolocation) {
+                prompt.geoCallback?.invoke(prompt.origin.orEmpty(), false, rememberDecision)
+            } else {
+                prompt.webPermissionRequest?.deny()
+            }
+            return
+        }
+
+        val androidPerms = mapSitePermsToAndroidPerms(prompt.permissions)
+        val finishAllow: (Boolean) -> Unit = { sysGranted ->
+            if (sysGranted) {
+                if (rememberDecision) {
+                    viewModelScope.launch {
+                        prompt.permissions.forEach { perm ->
+                            repository.setSitePermission(prompt.host, perm, granted = true)
+                        }
+                    }
+                }
+                if (prompt.isGeolocation) {
+                    prompt.geoCallback?.invoke(prompt.origin.orEmpty(), true, rememberDecision)
+                } else {
+                    prompt.webPermissionRequest?.let { req -> req.grant(req.resources) }
+                }
+            } else {
+                if (prompt.isGeolocation) {
+                    prompt.geoCallback?.invoke(prompt.origin.orEmpty(), false, false)
+                } else {
+                    prompt.webPermissionRequest?.deny()
+                }
+                _toastMessage.value = "System permission denied by user"
+            }
+        }
+
+        val dispatcher = onRequestAndroidPermissions
+        if (androidPerms.isNotEmpty() && dispatcher != null) {
+            dispatcher(androidPerms, finishAllow)
+        } else {
+            finishAllow(true)
+        }
+    }
+
+    fun setSitePermission(host: String, permission: String, granted: Boolean) {
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            repository.setSitePermission(host, permission, granted)
+        }
+    }
+
+    fun revokeSitePermission(host: String, permission: String) {
+        viewModelScope.launch {
+            repository.revokeSitePermission(host, permission)
+        }
+    }
+
+    fun clearAllSitePermissions() {
+        viewModelScope.launch {
+            repository.clearSitePermissionsSince(null)
+            _toastMessage.value = "All remembered site permissions cleared"
+        }
+    }
+
+    private fun mapSitePermsToAndroidPerms(sitePerms: List<String>): List<String> =
+        sitePerms.mapNotNull { perm ->
+            when (perm) {
+                "CAMERA" -> Manifest.permission.CAMERA
+                "MICROPHONE" -> Manifest.permission.RECORD_AUDIO
+                "LOCATION" -> Manifest.permission.ACCESS_FINE_LOCATION
+                else -> null
+            }
+        }.distinct()
 
     fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         val next = transform(settings.value)
@@ -799,11 +1303,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (host.isBlank()) return
         viewModelScope.launch {
             repository.setSiteAdBlockEnabled(host, enabled)
-            _toastMessage.value = if (enabled) {
-                "Ads blocked on $host"
-            } else {
-                "Ads allowed on $host"
-            }
+            _toastMessage.value = if (enabled) "Ads blocked on $host" else "Ads allowed on $host"
             activeTab.value?.let { tab ->
                 if (tab.url != BrowserConstants.HOME_URL) {
                     webViewPool.findWebView(tab.id)?.reload()
@@ -817,6 +1317,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.setSiteDarkModeOverride(host, mode)
             _toastMessage.value = "Site theme set to $mode for $host"
+            activeTab.value?.let { tab ->
+                if (tab.url != BrowserConstants.HOME_URL) {
+                    webViewPool.findWebView(tab.id)?.reload()
+                }
+            }
+        }
+    }
+
+    fun setSiteAllowInsecureContent(host: String, allow: Boolean) {
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            repository.setSiteAllowInsecureContent(host, allow)
+            _toastMessage.value = if (allow) {
+                "Mixed insecure content allowed for $host"
+            } else {
+                "Mixed insecure content blocked on $host"
+            }
             activeTab.value?.let { tab ->
                 if (tab.url != BrowserConstants.HOME_URL) {
                     webViewPool.findWebView(tab.id)?.reload()
@@ -853,7 +1370,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun prepareUserscriptFromCode(code: String) {
         if (code.isBlank()) return
-        _pendingUserscriptInstall.value = extensionManager.prepareUserscriptFromCode(code)
+        runCatching {
+            extensionManager.prepareUserscriptFromCode(code)
+        }.onSuccess {
+            _pendingUserscriptInstall.value = it
+        }.onFailure { err ->
+            _toastMessage.value = err.message ?: "Invalid userscript"
+        }
     }
 
     fun confirmInstallUserscript() {
@@ -883,9 +1406,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleUserscriptEnabled(script: UserscriptEntity, enabled: Boolean) {
-        viewModelScope.launch {
-            extensionManager.setUserscriptEnabled(script, enabled)
-        }
+        viewModelScope.launch { extensionManager.setUserscriptEnabled(script, enabled) }
     }
 
     fun deleteUserscript(id: String) {
@@ -898,16 +1419,36 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun checkForUserscriptUpdates() {
         viewModelScope.launch {
             val res = extensionManager.checkForUserscriptUpdates()
-            res.onSuccess { updated ->
-                _toastMessage.value = if (updated > 0) {
-                    "Updated $updated userscript(s)"
+            res.onSuccess { candidates ->
+                if (candidates.isEmpty()) {
+                    _toastMessage.value = "All userscripts are up to date"
                 } else {
-                    "All userscripts are up to date"
+                    _pendingUserscriptUpdates.value = candidates
                 }
             }.onFailure {
                 _toastMessage.value = "Userscript update check failed"
             }
         }
+    }
+
+    fun approveUserscriptUpdate(update: PendingUserscriptUpdate) {
+        viewModelScope.launch {
+            val saved = extensionManager.approveUserscriptUpdate(update)
+            _pendingUserscriptUpdates.value =
+                _pendingUserscriptUpdates.value.filterNot { it.existing.id == update.existing.id }
+            _toastMessage.value = "Updated userscript: ${saved.name} v${saved.version}"
+        }
+    }
+
+    fun dismissUserscriptUpdate(scriptId: String) {
+        _pendingUserscriptUpdates.value =
+            _pendingUserscriptUpdates.value.filterNot { it.existing.id == scriptId }
+    }
+
+    fun resolveUserscriptConnect(allow: Boolean) {
+        val prompt = _pendingConnectPrompt.value ?: return
+        _pendingConnectPrompt.value = null
+        prompt.onDecision(allow)
     }
 
     fun searchFirefoxAddons(query: String) {
@@ -927,9 +1468,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun confirmInstallAddon() {
         val pending = _pendingAddonInstall.value ?: return
         viewModelScope.launch {
-            extensionManager.installFirefoxAddon(pending)
-            _pendingAddonInstall.value = null
-            _toastMessage.value = "Saved add-on ${pending.name} (requires GeckoView runtime for .xpi execution)"
+            runCatching {
+                extensionManager.installFirefoxAddon(pending)
+            }.onSuccess {
+                _pendingAddonInstall.value = null
+                _toastMessage.value = "Saved add-on ${pending.name} (requires GeckoView runtime for .xpi execution)"
+            }.onFailure { err ->
+                _pendingAddonInstall.value = null
+                _toastMessage.value = err.message ?: "Blocked untrusted add-on source"
+            }
         }
     }
 
@@ -1043,14 +1590,66 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    // --- App Lock & Incognito Lock ---
+
+    fun unlockAppWithBiometric() {
+        val dispatcher = onRequestBiometricUnlock ?: run {
+            _isAppLocked.value = false
+            return
+        }
+        dispatcher(
+            "Unlock AKASH Desktop Browser",
+            "Authenticate with biometric or device screen lock"
+        ) { success ->
+            if (success) {
+                _isAppLocked.value = false
+                _requiresIncognitoUnlock.value = false
+            }
+        }
+    }
+
+    fun unlockIncognitoWithBiometric() {
+        val dispatcher = onRequestBiometricUnlock ?: run {
+            _requiresIncognitoUnlock.value = false
+            return
+        }
+        dispatcher(
+            "Unlock Incognito Tabs",
+            "Authenticate to view private Incognito tabs"
+        ) { success ->
+            if (success) {
+                _requiresIncognitoUnlock.value = false
+            } else {
+                // Switch back to first standard tab if user cancels incognito unlock
+                val normalTab = tabs.value.firstOrNull { !it.isIncognito }
+                if (normalTab != null) {
+                    selectTab(normalTab.id)
+                    _requiresIncognitoUnlock.value = false
+                }
+            }
+        }
+    }
+
     fun onActivityPaused() {
         isActivityForeground = false
+        lastBackgroundedAtMs = System.currentTimeMillis()
         webViewPool.onPause()
     }
 
     fun onActivityResumed() {
         isActivityForeground = true
         webViewPool.onResume()
+
+        val curSettings = settings.value
+        if (lastBackgroundedAtMs > 0L) {
+            val elapsedMs = System.currentTimeMillis() - lastBackgroundedAtMs
+            if (curSettings.appLockEnabled && elapsedMs >= curSettings.appLockTimeoutSeconds * 1000L) {
+                _isAppLocked.value = true
+            } else if (curSettings.incognitoLockEnabled && activeTab.value?.isIncognito == true) {
+                _requiresIncognitoUnlock.value = true
+            }
+        }
+
         val current = activeTab.value
         if (current != null &&
             current.pendingRendererRecovery &&
@@ -1060,7 +1659,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Project Studio Actions (7 real actions) ---
+    // --- Project Studio Actions ---
 
     fun openProjectStudio(panel: StudioPanel = StudioPanel.OVERVIEW) {
         _showSuggestions.value = false

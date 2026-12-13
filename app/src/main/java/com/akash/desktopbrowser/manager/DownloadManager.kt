@@ -4,15 +4,20 @@ import android.app.DownloadManager as AndroidDownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.webkit.CookieManager
 import com.akash.desktopbrowser.data.BrowserRepository
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.DownloadItem
 import com.akash.desktopbrowser.model.DownloadState
+import com.akash.desktopbrowser.security.SecurityUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 
 class BrowserDownloadManager(
     private val context: Context,
@@ -21,7 +26,28 @@ class BrowserDownloadManager(
     private val systemDm =
         context.getSystemService(Context.DOWNLOAD_SERVICE) as AndroidDownloadManager
 
+    private val probeClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .build()
+
     val downloadsFlow: Flow<List<DownloadItem>> = repository.downloadsFlow
+
+    suspend fun probeContentLength(url: String, userAgent: String): Long = withContext(Dispatchers.IO) {
+        if (!SecurityUtils.isHttpOrHttpsUrl(url)) return@withContext -1L
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .head()
+                .header("User-Agent", userAgent.ifBlank { BrowserConstants.DESKTOP_USER_AGENT })
+                .build()
+            probeClient.newCall(req).execute().use { res ->
+                res.header("Content-Length")?.toLongOrNull() ?: -1L
+            }
+        } catch (_: Exception) {
+            -1L
+        }
+    }
 
     suspend fun enqueueDownload(
         url: String,
@@ -30,9 +56,10 @@ class BrowserDownloadManager(
         mimeType: String,
         isIncognito: Boolean
     ): Result<DownloadItem> = runCatching {
-        val safeName = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank {
-            "download_${System.currentTimeMillis()}"
+        require(SecurityUtils.isHttpOrHttpsUrl(url)) {
+            "Blocked download from unsupported URL scheme"
         }
+        val safeName = SecurityUtils.sanitizeFileName(fileName, fallbackPrefix = "download")
         val uri = Uri.parse(url)
         val request = AndroidDownloadManager.Request(uri).apply {
             setMimeType(mimeType)
@@ -47,7 +74,12 @@ class BrowserDownloadManager(
             setNotificationVisibility(
                 AndroidDownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
             )
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+            // Scoped storage compliant on all Android API levels without WRITE_EXTERNAL_STORAGE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+            } else {
+                setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, safeName)
+            }
         }
         val dmId = systemDm.enqueue(request)
         val record = DownloadItem(
@@ -133,8 +165,9 @@ class BrowserDownloadManager(
         return try {
             val uri = systemDm.getUriForDownloadedFile(item.downloadManagerId)
             if (uri != null) {
+                val safeMime = item.mimeType.ifBlank { "application/octet-stream" }
                 val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, item.mimeType)
+                    setDataAndType(uri, safeMime)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)

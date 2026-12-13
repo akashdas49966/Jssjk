@@ -73,6 +73,15 @@ data class SiteControlEntity(
     @PrimaryKey val host: String,
     val adBlockEnabled: Boolean = true,
     val darkModeOverride: String = "AUTO", // AUTO, DARK, LIGHT
+    val allowInsecureContent: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "site_permissions", primaryKeys = ["host", "permission"])
+data class SitePermissionEntity(
+    val host: String,
+    val permission: String, // CAMERA, MICROPHONE, LOCATION, NOTIFICATIONS
+    val granted: Boolean,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -90,6 +99,7 @@ data class UserscriptEntity(
     val runAt: String = "document-end", // document-start, document-end, document-idle
     val grants: String = "", // newline separated @grant permissions
     val requires: String = "", // newline separated @require URLs
+    val connects: String = "", // newline separated @connect domains
     val updateUrl: String = "",
     val installedAt: Long = System.currentTimeMillis()
 )
@@ -222,6 +232,28 @@ interface BrowserDao {
     @Query("DELETE FROM site_controls WHERE host = :host")
     suspend fun deleteSiteControl(host: String)
 
+    // --- Per-site Runtime Permissions (Camera, Microphone, Location, Notifications) ---
+    @Query("SELECT * FROM site_permissions ORDER BY updatedAt DESC")
+    fun observeSitePermissions(): Flow<List<SitePermissionEntity>>
+
+    @Query("SELECT * FROM site_permissions WHERE host = :host AND permission = :permission LIMIT 1")
+    suspend fun getSitePermission(host: String, permission: String): SitePermissionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSitePermission(item: SitePermissionEntity)
+
+    @Query("DELETE FROM site_permissions WHERE host = :host AND permission = :permission")
+    suspend fun deleteSitePermission(host: String, permission: String)
+
+    @Query("DELETE FROM site_permissions WHERE updatedAt >= :sinceTimestamp")
+    suspend fun deleteSitePermissionsSince(sinceTimestamp: Long)
+
+    @Query("DELETE FROM site_permissions")
+    suspend fun clearAllSitePermissions()
+
+    @Query("DELETE FROM downloads WHERE timestamp >= :sinceTimestamp")
+    suspend fun deleteDownloadsSince(sinceTimestamp: Long)
+
     // --- Userscripts ---
     @Query("SELECT * FROM userscripts ORDER BY installedAt DESC")
     fun observeUserscripts(): Flow<List<UserscriptEntity>>
@@ -271,11 +303,12 @@ interface BrowserDao {
         ShortcutEntity::class,
         TabSessionEntity::class,
         SiteControlEntity::class,
+        SitePermissionEntity::class,
         UserscriptEntity::class,
         InstalledAddonEntity::class,
         FilterListEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -351,6 +384,28 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `site_controls` ADD COLUMN `allowInsecureContent` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `userscripts` ADD COLUMN `connects` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `site_permissions` (
+                        `host` TEXT NOT NULL,
+                        `permission` TEXT NOT NULL,
+                        `granted` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`host`, `permission`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): BrowserDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -358,7 +413,7 @@ abstract class BrowserDatabase : RoomDatabase() {
                     BrowserDatabase::class.java,
                     "akash_desktop_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

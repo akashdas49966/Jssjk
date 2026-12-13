@@ -1,5 +1,8 @@
 package com.akash.desktopbrowser.extension
 
+import com.akash.desktopbrowser.security.SecurityUtils
+import java.util.Locale
+
 data class ParsedUserscriptMetadata(
     val name: String,
     val namespace: String,
@@ -10,6 +13,7 @@ data class ParsedUserscriptMetadata(
     val runAt: String,
     val grants: List<String>,
     val requires: List<String>,
+    val connects: List<String> = emptyList(),
     val updateUrl: String
 )
 
@@ -28,6 +32,7 @@ object UserscriptMetadataParser {
         var runAt = "document-end"
         val grants = mutableListOf<String>()
         val requires = mutableListOf<String>()
+        val connects = mutableListOf<String>()
         var updateUrl = ""
 
         if (headerStart in 0 until headerEnd) {
@@ -35,7 +40,7 @@ object UserscriptMetadataParser {
             val directiveRegex = Regex("""^\s*//\s*@([a-zA-Z0-9_-]+)\s+(.+)$""")
             block.lineSequence().forEach { line ->
                 val match = directiveRegex.find(line) ?: return@forEach
-                val key = match.groupValues[1].trim().lowercase()
+                val key = match.groupValues[1].trim().lowercase(Locale.ROOT)
                 val value = match.groupValues[2].trim()
                 if (value.isEmpty()) return@forEach
                 when (key) {
@@ -48,6 +53,7 @@ object UserscriptMetadataParser {
                     "run-at" -> runAt = normalizeRunAt(value)
                     "grant" -> grants.add(value)
                     "require" -> requires.add(value)
+                    "connect" -> connects.add(value.lowercase(Locale.ROOT))
                     "updateurl", "downloadurl" -> if (updateUrl.isEmpty()) updateUrl = value
                 }
             }
@@ -67,6 +73,7 @@ object UserscriptMetadataParser {
             runAt = runAt,
             grants = grants.distinct(),
             requires = requires.distinct(),
+            connects = connects.distinct(),
             updateUrl = updateUrl
         )
     }
@@ -80,12 +87,37 @@ object UserscriptMetadataParser {
         return matches.any { patternMatchesUrl(it, url) }
     }
 
+    fun isConnectHostAllowed(
+        targetUrl: String,
+        pageHost: String,
+        declaredConnects: List<String>,
+        approvedHosts: Set<String> = emptySet()
+    ): Boolean {
+        val targetHost = SecurityUtils.extractHost(targetUrl).lowercase(Locale.ROOT)
+        if (targetHost.isEmpty()) return false
+
+        val cleanPageHost = pageHost.lowercase(Locale.ROOT)
+        val cleanApproved = approvedHosts.map { it.lowercase(Locale.ROOT) }.toSet()
+        if (targetHost in cleanApproved) return true
+
+        val normalizedConnects = declaredConnects.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
+        if ("*" in normalizedConnects) return true
+
+        val isSameSite = cleanPageHost.isNotEmpty() &&
+            (targetHost == cleanPageHost || targetHost.endsWith(".$cleanPageHost"))
+        if ("self" in normalizedConnects && isSameSite) return true
+
+        return normalizedConnects.any { declared ->
+            declared != "self" && (targetHost == declared || targetHost.endsWith(".$declared"))
+        }
+    }
+
     fun describeGrantPermission(grant: String): String = when (grant) {
         "none" -> "No special API permissions (runs in sandbox only)"
         "GM_addStyle" -> "Inject custom CSS styles into matching pages"
         "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues" ->
-            "Store and read local script preferences on this device"
-        "GM_xmlhttpRequest" -> "Make cross-origin network requests directly"
+            "Store and read encrypted local script preferences on this device"
+        "GM_xmlhttpRequest" -> "Make HTTPS requests (restricted to @connect domains)"
         "GM_openInTab" -> "Open new browser tabs"
         "GM_setClipboard" -> "Copy text to the device clipboard"
         "GM_notification" -> "Display status notifications in the browser"
@@ -93,7 +125,7 @@ object UserscriptMetadataParser {
         else -> "Permission: $grant"
     }
 
-    private fun normalizeRunAt(raw: String): String = when (raw.lowercase()) {
+    private fun normalizeRunAt(raw: String): String = when (raw.lowercase(Locale.ROOT)) {
         "document-start" -> "document-start"
         "document-idle" -> "document-idle"
         else -> "document-end"

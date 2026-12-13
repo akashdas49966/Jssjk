@@ -6,6 +6,7 @@ import android.webkit.WebResourceResponse
 import com.akash.desktopbrowser.data.BrowserDatabase
 import com.akash.desktopbrowser.data.BrowserSettingsDataStore
 import com.akash.desktopbrowser.data.FilterListEntity
+import com.akash.desktopbrowser.security.SecurityUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -182,7 +183,7 @@ class AdBlockManager(private val context: Context) {
             val customUrls = settings.customFilterListUrls
                 .lines()
                 .map { it.trim() }
-                .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                .filter { SecurityUtils.isHttpsUrl(it) }
 
             customUrls.forEachIndexed { idx, url ->
                 if (dbLists.none { it.url == url }) {
@@ -199,10 +200,16 @@ class AdBlockManager(private val context: Context) {
 
             var updatedAny = false
             dbLists.forEach { list ->
+                if (!SecurityUtils.isHttpsUrl(list.url)) return@forEach
                 val text = downloadListText(list.url)
                 if (!text.isNullOrBlank()) {
                     val out = File(rawFilterDir, "${list.id}.txt")
-                    out.writeText(text)
+                    val tmp = File(rawFilterDir, "${list.id}.txt.tmp")
+                    tmp.writeText(text)
+                    if (!tmp.renameTo(out)) {
+                        out.writeText(text)
+                        tmp.delete()
+                    }
                     val lineCount = text.lineSequence().count {
                         val t = it.trim()
                         t.isNotEmpty() && !t.startsWith("!") && !t.startsWith("[")
@@ -218,9 +225,11 @@ class AdBlockManager(private val context: Context) {
             }
 
             val recompiled = recompileFromDiskAndCustom(settings.customAdBlockRules)
-            compiledIndex.set(recompiled)
-            _loadedRuleCount.value = recompiled.totalRuleCount
-            cacheFile.outputStream().use { ruleEngine.serializeCache(recompiled, it) }
+            if (recompiled.totalRuleCount > 0) {
+                compiledIndex.set(recompiled)
+                _loadedRuleCount.value = recompiled.totalRuleCount
+                writeCompiledCacheAtomically(recompiled)
+            }
 
             val now = System.currentTimeMillis()
             if (updatedAny) {
@@ -238,7 +247,16 @@ class AdBlockManager(private val context: Context) {
         val recompiled = recompileFromDiskAndCustom(customRulesText)
         compiledIndex.set(recompiled)
         _loadedRuleCount.value = recompiled.totalRuleCount
-        cacheFile.outputStream().use { ruleEngine.serializeCache(recompiled, it) }
+        writeCompiledCacheAtomically(recompiled)
+    }
+
+    private fun writeCompiledCacheAtomically(index: CompiledAdBlockIndex) {
+        val tmp = File(context.filesDir, "adblock_compiled_cache_v1.dat.tmp")
+        tmp.outputStream().use { ruleEngine.serializeCache(index, it) }
+        if (!tmp.renameTo(cacheFile)) {
+            cacheFile.outputStream().use { ruleEngine.serializeCache(index, it) }
+            tmp.delete()
+        }
     }
 
     private fun recompileFromDiskAndCustom(customRulesText: String): CompiledAdBlockIndex {
@@ -257,13 +275,38 @@ class AdBlockManager(private val context: Context) {
     }
 
     private fun downloadListText(url: String): String? {
+        if (!SecurityUtils.isHttpsUrl(url)) return null
         return try {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "AkashDesktopBrowser/2.0")
                 .build()
             httpClient.newCall(req).execute().use { res ->
-                if (res.isSuccessful) res.body?.string() else null
+                if (!res.isSuccessful) return null
+                val body = res.body ?: return null
+                val contentLength = body.contentLength()
+                if (contentLength > SecurityUtils.MAX_FILTER_LIST_BYTES) return null
+
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                body.byteStream().use { inp ->
+                    while (true) {
+                        val read = inp.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > SecurityUtils.MAX_FILTER_LIST_BYTES) return null
+                        out.write(buf, 0, read)
+                    }
+                }
+                val text = out.toString(Charsets.UTF_8.name())
+                val prefix = text.trimStart().take(32)
+                if (prefix.startsWith("<!doctype", ignoreCase = true) ||
+                    prefix.startsWith("<html", ignoreCase = true)
+                ) {
+                    return null
+                }
+                text
             }
         } catch (_: Exception) {
             null

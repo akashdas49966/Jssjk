@@ -359,6 +359,13 @@ class PhaseUpgradeUnitTest {
         assertEquals("oom", bgKilled.rendererTerminatedMessage)
         assertTrue(bgKilled.pendingRendererRecovery)
 
+        // Manual reload clears banners and increments webViewGeneration so Compose recreates AndroidView
+        val manualReload = com.akash.desktopbrowser.viewmodel.RendererRecoveryStateHelper.clearForManualReload(bgKilled)
+        assertEquals(1, manualReload.webViewGeneration)
+        assertEquals(null, manualReload.rendererTerminatedMessage)
+        assertFalse(manualReload.isRendererUnresponsive)
+        assertFalse(manualReload.pendingRendererRecovery)
+
         // Default BrowserSettings keeps hardware rendering unless Compatibility Rendering is toggled
         val defaults = BrowserSettings()
         assertFalse(defaults.webViewSoftwareRendering)

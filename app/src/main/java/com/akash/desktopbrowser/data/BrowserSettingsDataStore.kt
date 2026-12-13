@@ -1,6 +1,7 @@
 package com.akash.desktopbrowser.data
 
 import android.content.Context
+import android.os.Build
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -20,6 +21,7 @@ import com.akash.desktopbrowser.model.WebsiteDarkMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.File
 import java.io.IOException
 
 private val Context.browserSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -53,15 +55,22 @@ class BrowserSettingsDataStore(context: Context) {
                 maxTabCount = (prefs[KEY_MAX_TABS] ?: 8).coerceIn(4, 16),
                 javaScriptEnabled = prefs[KEY_JAVASCRIPT] ?: true,
                 cookiesEnabled = prefs[KEY_COOKIES] ?: true,
-                thirdPartyCookiesEnabled = prefs[KEY_THIRD_PARTY_COOKIES] ?: true,
+                thirdPartyCookiesEnabled = prefs[KEY_THIRD_PARTY_COOKIES] ?: false,
                 safeBrowsingEnabled = prefs[KEY_SAFE_BROWSING] ?: true,
+                httpsOnlyModeEnabled = prefs[KEY_HTTPS_ONLY] ?: true,
+                sendDntAndGpcHeaders = prefs[KEY_SEND_DNT_GPC] ?: true,
+                clearDataOnExit = prefs[KEY_CLEAR_DATA_ON_EXIT] ?: false,
+                appLockEnabled = prefs[KEY_APP_LOCK_ENABLED] ?: false,
+                appLockTimeoutSeconds = (prefs[KEY_APP_LOCK_TIMEOUT_SEC] ?: 60).coerceIn(0, 300),
+                incognitoLockEnabled = prefs[KEY_INCOGNITO_LOCK_ENABLED] ?: false,
                 adBlockEnabled = prefs[KEY_AD_BLOCK] ?: true,
                 blockPopupsAndRedirects = prefs[KEY_BLOCK_POPUPS] ?: true,
                 customFilterListUrls = prefs[KEY_CUSTOM_FILTER_URLS] ?: "",
                 customAdBlockRules = prefs[KEY_CUSTOM_ADBLOCK_RULES] ?: "",
                 lastFilterListUpdateMs = prefs[KEY_LAST_FILTER_UPDATE_MS] ?: 0L,
                 browserEngineType = BrowserEngineType.fromId(prefs[KEY_BROWSER_ENGINE]),
-                webViewSoftwareRendering = prefs[KEY_WEBVIEW_SOFTWARE_RENDERING] ?: false,
+                webViewSoftwareRendering = prefs[KEY_WEBVIEW_SOFTWARE_RENDERING]
+                    ?: defaultSoftwareRenderingForEnvironment(),
                 showBookmarkBar = prefs[KEY_SHOW_BOOKMARK_BAR] ?: true,
                 showHomepageShortcuts = prefs[KEY_SHOW_SHORTCUTS] ?: true,
                 showRecentlyVisited = prefs[KEY_SHOW_RECENTS] ?: true,
@@ -93,6 +102,12 @@ class BrowserSettingsDataStore(context: Context) {
             prefs[KEY_COOKIES] = settings.cookiesEnabled
             prefs[KEY_THIRD_PARTY_COOKIES] = settings.thirdPartyCookiesEnabled
             prefs[KEY_SAFE_BROWSING] = settings.safeBrowsingEnabled
+            prefs[KEY_HTTPS_ONLY] = settings.httpsOnlyModeEnabled
+            prefs[KEY_SEND_DNT_GPC] = settings.sendDntAndGpcHeaders
+            prefs[KEY_CLEAR_DATA_ON_EXIT] = settings.clearDataOnExit
+            prefs[KEY_APP_LOCK_ENABLED] = settings.appLockEnabled
+            prefs[KEY_APP_LOCK_TIMEOUT_SEC] = settings.appLockTimeoutSeconds.coerceIn(0, 300)
+            prefs[KEY_INCOGNITO_LOCK_ENABLED] = settings.incognitoLockEnabled
             prefs[KEY_AD_BLOCK] = settings.adBlockEnabled
             prefs[KEY_BLOCK_POPUPS] = settings.blockPopupsAndRedirects
             prefs[KEY_CUSTOM_FILTER_URLS] = settings.customFilterListUrls
@@ -133,6 +148,12 @@ class BrowserSettingsDataStore(context: Context) {
         private val KEY_COOKIES = booleanPreferencesKey("cookies_enabled")
         private val KEY_THIRD_PARTY_COOKIES = booleanPreferencesKey("third_party_cookies")
         private val KEY_SAFE_BROWSING = booleanPreferencesKey("safe_browsing_enabled")
+        private val KEY_HTTPS_ONLY = booleanPreferencesKey("https_only_mode_enabled")
+        private val KEY_SEND_DNT_GPC = booleanPreferencesKey("send_dnt_and_gpc_headers")
+        private val KEY_CLEAR_DATA_ON_EXIT = booleanPreferencesKey("clear_data_on_exit")
+        private val KEY_APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        private val KEY_APP_LOCK_TIMEOUT_SEC = intPreferencesKey("app_lock_timeout_seconds")
+        private val KEY_INCOGNITO_LOCK_ENABLED = booleanPreferencesKey("incognito_lock_enabled")
         private val KEY_AD_BLOCK = booleanPreferencesKey("ad_block_enabled")
         private val KEY_BLOCK_POPUPS = booleanPreferencesKey("block_popups_redirects")
         private val KEY_CUSTOM_FILTER_URLS = stringPreferencesKey("custom_filter_list_urls")
@@ -145,5 +166,28 @@ class BrowserSettingsDataStore(context: Context) {
         private val KEY_SHOW_RECENTS = booleanPreferencesKey("show_recently_visited")
         private val KEY_HOMEPAGE_BG = stringPreferencesKey("homepage_bg")
         private val KEY_CUSTOM_BG_URL = stringPreferencesKey("custom_bg_url")
+
+        private fun defaultSoftwareRenderingForEnvironment(): Boolean {
+            val hardware = Build.HARDWARE.orEmpty().lowercase()
+            val product = Build.PRODUCT.orEmpty().lowercase()
+            val fingerprint = Build.FINGERPRINT.orEmpty().lowercase()
+            val model = Build.MODEL.orEmpty().lowercase()
+            val isEmulator = hardware.contains("ranchu") ||
+                hardware.contains("goldfish") ||
+                hardware.contains("cuttlefish") ||
+                hardware.contains("vsoc") ||
+                product.contains("sdk_gphone") ||
+                product.contains("emulator") ||
+                model.contains("emulator") ||
+                model.contains("android sdk built for") ||
+                fingerprint.contains("generic")
+            if (!isEmulator) return false
+
+            val hasRenderNode = runCatching {
+                val driDir = File("/dev/dri")
+                driDir.exists() && driDir.listFiles()?.any { it.name.startsWith("renderD") } == true
+            }.getOrDefault(false)
+            return !hasRenderNode
+        }
     }
 }
