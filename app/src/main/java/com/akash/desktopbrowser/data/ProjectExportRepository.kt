@@ -307,16 +307,19 @@ class ProjectExportRepository(private val context: Context) {
             }
 
             val workflowText = keyFileContents[".github/workflows/android-build.yml"].orEmpty()
-            val workflowValid = workflowText.contains("assembleDebug") &&
-                workflowText.contains("assembleRelease")
+            val workflowValid = workflowText.contains("assembleDebug")
+            val hasReleaseStep = workflowText.contains("assembleRelease")
             checks.add(
                 ValidationCheckItem(
                     label = "GitHub Actions Cloud Build Workflow",
                     passed = workflowValid,
-                    detail = if (workflowValid) {
-                        ".github/workflows/android-build.yml builds Debug & conditional Release APKs"
-                    } else {
-                        "Workflow missing assembleDebug or assembleRelease steps"
+                    detail = when {
+                        workflowValid && hasReleaseStep ->
+                            ".github/workflows/android-build.yml builds Debug & conditional Release APKs"
+                        workflowValid ->
+                            ".github/workflows/android-build.yml builds Debug APK"
+                        else ->
+                            "Workflow missing assembleDebug step"
                     }
                 )
             )

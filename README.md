@@ -11,6 +11,7 @@ Native Android desktop-style web browser built with **Kotlin**, **Jetpack Compos
 - **Built-in Ad & Tracker Blocker**: Request-level network blocking (HTTP 204), cosmetic element hiding (`##` / `#@#`), pop-up & cross-origin redirect blocker, per-site allowlist & blocked domain inspector, and 7-day background updates.
 - **Tampermonkey-Compatible Userscripts & Firefox Add-on Catalog**: Run `.user.js` scripts on Android WebView (`GM_*` APIs) and browse/manage Mozilla Add-ons (`addons.mozilla.org`), with `BrowserEngine` abstraction for future GeckoView WebExtensions bundling.
 - **AMOLED Dark Mode & Desktop Window Controls**: Instant Light / Dark / System / AMOLED `#000000` theme cycling, webpage darkening with per-site overrides, Android Picture-in-Picture (`16:9` small floating window), immersive Full Screen, adaptive compact/expanded layout, and physical keyboard shortcuts.
+- **Security, HTTPS-Only & App Lock**: HTTPS-Only Mode with warning fallback, Google Safe Browsing, strict SSL verification, mixed-content blocking, non-web scheme confirmation, ReDoS-safe ad-blocker, Keystore-encrypted userscript storage with `@connect` checks, ZIP-Slip/ZIP-bomb guards, per-site permission prompts, Clear Data on Exit, and Biometric App Lock / Incognito Lock (see `SECURITY.md`).
 - **Built-in APK Build & Project ZIP Export Studio**: Inspect, validate, and export the entire Android Studio project cleanly as `AKASH_Desktop_Browser_Project.zip`.
 
 ---

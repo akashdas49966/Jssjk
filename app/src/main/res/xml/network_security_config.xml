@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Akash Desktop Browser is a general-purpose web browser that supports HTTPS-Only Mode
+        with an explicit user-confirmed "Continue anyway" fallback for legacy HTTP sites and
+        local development hosts. App-owned background networking (filter lists, userscript
+        updates, add-on catalog, and search suggestions) enforces HTTPS-only in Kotlin.
+        Release builds trust system root CAs only (never user-installed MITM CAs).
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
