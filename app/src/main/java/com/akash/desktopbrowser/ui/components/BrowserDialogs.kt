@@ -58,8 +58,10 @@ import androidx.compose.ui.unit.sp
 import com.akash.desktopbrowser.manager.IncognitoManager
 import com.akash.desktopbrowser.model.BookmarkFolder
 import com.akash.desktopbrowser.model.BookmarkItem
+import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.BrowserTab
+import com.akash.desktopbrowser.model.ClosedTabRecord
 import com.akash.desktopbrowser.model.DownloadItem
 import com.akash.desktopbrowser.model.DownloadState
 import com.akash.desktopbrowser.model.HistoryClearRange
@@ -74,8 +76,10 @@ import java.util.Locale
 fun TabSearchDialog(
     tabs: List<BrowserTab>,
     activeTabId: String,
+    recentlyClosedTabs: List<ClosedTabRecord> = emptyList(),
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
+    onReopenClosedTab: (String) -> Unit = {},
     onNewTab: () -> Unit,
     onNewIncognitoTab: () -> Unit,
     onDismiss: () -> Unit
@@ -88,21 +92,28 @@ fun TabSearchDialog(
                 it.url.contains(query, ignoreCase = true)
         }
     }
+    val filteredClosed = remember(recentlyClosedTabs, query) {
+        if (query.isBlank()) recentlyClosedTabs
+        else recentlyClosedTabs.filter {
+            it.title.contains(query, ignoreCase = true) ||
+                it.url.contains(query, ignoreCase = true)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Open Tabs (${tabs.size})") },
+        title = { Text("Tab Switcher (${tabs.size} open)") },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text("Filter open tabs") },
+                    label = { Text("Filter open & closed tabs") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(10.dp))
-                LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
                     items(filtered, key = { it.id }) { tab ->
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -148,6 +159,54 @@ fun TabSearchDialog(
                             }
                         }
                     }
+
+                    if (filteredClosed.isNotEmpty()) {
+                        item(key = "header_closed") {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            Text(
+                                text = "Recently Closed Tabs (${filteredClosed.size})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        items(filteredClosed, key = { "closed_${it.id}" }) { closed ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onReopenClosedTab(closed.id)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    AppIcons.Restore(),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = closed.title,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = closed.url,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -178,6 +237,8 @@ fun BookmarksManagerDialog(
     onDeleteBookmark: (String) -> Unit,
     onCreateFolder: (String) -> Unit,
     onDeleteFolder: (String) -> Unit,
+    onImportBookmarks: () -> Unit = {},
+    onExportBookmarks: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
@@ -192,6 +253,24 @@ fun BookmarksManagerDialog(
         title = { Text("Bookmarks Manager") },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onImportBookmarks,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("import_bookmarks_button")
+                    ) { Text("Import", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = onExportBookmarks,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_bookmarks_button")
+                    ) { Text("Export HTML", fontSize = 12.sp) }
+                }
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -246,7 +325,7 @@ fun BookmarksManagerDialog(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
 
-                LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 240.dp)) {
                     items(shown, key = { it.id }) { item ->
                         Row(
                             modifier = Modifier
@@ -628,15 +707,52 @@ fun AddShortcutDialog(
 fun CustomizeHomepageDialog(
     settings: BrowserSettings,
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
+    onPickWallpaperImage: () -> Unit = {},
+    onClearWallpaper: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    var customUrl by remember(settings.customBackgroundUrl) { mutableStateOf(settings.customBackgroundUrl) }
+    var customUrl by remember(settings.customBackgroundUrl) {
+        mutableStateOf(
+            if (settings.customBackgroundUrl.startsWith("local://")) "" else settings.customBackgroundUrl
+        )
+    }
+    var homeUrlInput by remember(settings.homepageUrl) { mutableStateOf(settings.homepageUrl) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Customize Homepage") },
+        title = { Text("Customize Homepage & Wallpaper") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Background Style", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Custom Homepage URL", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = homeUrlInput,
+                    onValueChange = { homeUrlInput = it },
+                    label = { Text("Homepage (about:home or URL)") },
+                    singleLine = true,
+                    trailingIcon = {
+                        TextButton(onClick = {
+                            val clean = homeUrlInput.trim().ifBlank { BrowserConstants.HOME_URL }
+                            onUpdateSettings { it.copy(homepageUrl = clean) }
+                        }) { Text("Save") }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = settings.homepageUrl == BrowserConstants.HOME_URL,
+                        onClick = {
+                            homeUrlInput = BrowserConstants.HOME_URL
+                            onUpdateSettings { it.copy(homepageUrl = BrowserConstants.HOME_URL) }
+                        },
+                        label = { Text("Built-in Home", fontSize = 11.sp) }
+                    )
+                }
+
+                HorizontalDivider()
+                Text("Wallpaper & Background Style", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     HomepageBackground.entries.forEach { bg ->
                         FilterChip(
@@ -646,11 +762,28 @@ fun CustomizeHomepageDialog(
                         )
                     }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onPickWallpaperImage,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_wallpaper_button")
+                    ) {
+                        Icon(AppIcons.Image(), contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pick Wallpaper", fontSize = 12.sp)
+                    }
+                    if (settings.homepageBackground == HomepageBackground.CUSTOM_IMAGE) {
+                        TextButton(onClick = onClearWallpaper) {
+                            Text("Reset", fontSize = 12.sp)
+                        }
+                    }
+                }
                 if (settings.homepageBackground == HomepageBackground.CUSTOM_IMAGE) {
                     OutlinedTextField(
                         value = customUrl,
                         onValueChange = { customUrl = it },
-                        label = { Text("Background Image HTTPS URL") },
+                        label = { Text("Or Wallpaper HTTPS URL") },
                         singleLine = true,
                         trailingIcon = {
                             TextButton(onClick = {

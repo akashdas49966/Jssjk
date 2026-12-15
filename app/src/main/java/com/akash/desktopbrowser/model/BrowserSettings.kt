@@ -22,6 +22,16 @@ enum class WebsiteDarkMode(val id: String, val label: String) {
     }
 }
 
+enum class AddressBarPosition(val id: String, val label: String) {
+    TOP("top", "Top"),
+    BOTTOM("bottom", "Bottom");
+
+    companion object {
+        fun fromId(id: String?): AddressBarPosition =
+            entries.firstOrNull { it.id == id } ?: TOP
+    }
+}
+
 data class BrowserSettings(
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val customSearchUrlTemplate: String = "",
@@ -34,8 +44,10 @@ data class BrowserSettings(
     val darkScheduleStartHour: Int = 20,
     val darkScheduleEndHour: Int = 7,
     val isCompactWindowLayout: Boolean = false,
+    val addressBarPosition: AddressBarPosition = AddressBarPosition.TOP,
     val fontSizeSp: Int = 16,
     val defaultZoomPercent: Int = 100,
+    val loadImages: Boolean = true,
     val maxTabCount: Int = 8,
     val javaScriptEnabled: Boolean = true,
     val cookiesEnabled: Boolean = true,
@@ -58,5 +70,13 @@ data class BrowserSettings(
     val showRecentlyVisited: Boolean = true,
     val homepageBackground: HomepageBackground = HomepageBackground.CLEAN_WHITE,
     val customBackgroundUrl: String = "",
+    val toolbarShowHome: Boolean = true,
+    val toolbarShowBookmarks: Boolean = true,
+    val toolbarShowDownloads: Boolean = true,
+    val toolbarShowDesktopToggle: Boolean = true,
+    val toolbarShowShield: Boolean = true,
+    val gestureSwipeNavEnabled: Boolean = true,
+    val gestureSwipeTabSwitchEnabled: Boolean = true,
+    val gesturePullToRefreshEnabled: Boolean = true,
     val downloadLocationLabel: String = "Internal Storage / Downloads (System Downloads)"
 )

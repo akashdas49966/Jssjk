@@ -114,4 +114,26 @@
     <string name="renderer_action_enable_compat">Use Compatibility Rendering</string>
     <string name="settings_webview_compat_title">WebView Compatibility Rendering</string>
     <string name="settings_webview_compat_subtitle">Use software layer rendering to avoid blank pages, rendernode errors, or crashes on unsupported GPUs</string>
+
+    <!-- Complete Browser Feature Suite -->
+    <string name="menu_reopen_closed_tab">Reopen closed tab</string>
+    <string name="menu_read_later">Read later</string>
+    <string name="menu_add_read_later">Add to Read Later</string>
+    <string name="menu_saved_pages">Saved pages</string>
+    <string name="menu_save_page_offline">Save webpage offline</string>
+    <string name="menu_find_in_page">Find in page</string>
+    <string name="menu_translate_page">Translate page</string>
+    <string name="menu_view_source">View webpage source</string>
+    <string name="menu_page_info">Webpage information</string>
+    <string name="menu_font_size">Font size</string>
+    <string name="menu_images_toggle">Load images</string>
+    <string name="menu_userscripts">UserScripts</string>
+    <string name="menu_share_page">Share page</string>
+    <string name="menu_copy_link">Copy link</string>
+    <string name="menu_print_page">Print page</string>
+    <string name="menu_open_external">Open with external app</string>
+    <string name="menu_clear_cache">Clear cache</string>
+    <string name="settings_section_reading">Reading &amp; Web Tools</string>
+    <string name="settings_section_customization">Toolbar &amp; Gestures</string>
+    <string name="settings_section_backup">Add-ons, Import &amp; Backup</string>
 </resources>

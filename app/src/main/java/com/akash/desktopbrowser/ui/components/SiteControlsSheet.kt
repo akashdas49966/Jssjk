@@ -7,14 +7,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -47,17 +46,23 @@ fun SiteControlsBottomSheet(
     siteAdBlockEnabled: Boolean,
     siteDarkModeOverride: String,
     siteAllowInsecureContent: Boolean = false,
+    siteDesktopModeOverride: String = "AUTO",
+    siteJavaScriptOverride: String = "AUTO",
+    siteLoadImagesOverride: String = "AUTO",
     tabStats: TabAdBlockStats,
     onToggleSiteAdBlock: (Boolean) -> Unit,
     onSelectSiteThemeOverride: (String) -> Unit,
     onToggleAllowInsecureContent: (Boolean) -> Unit = {},
+    onSelectSiteDesktopOverride: (String) -> Unit = {},
+    onSelectSiteJsOverride: (String) -> Unit = {},
+    onSelectSiteImagesOverride: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val hostLabel = pageHost.ifBlank { "Homepage (about:home)" }
     val domainEntries = tabStats.blockedDomains.entries
         .sortedByDescending { it.value }
-        .toList()
+        .take(25)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -66,6 +71,7 @@ fun SiteControlsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -140,11 +146,7 @@ fun SiteControlsBottomSheet(
 
             if (pageHost.isNotBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Page Dark Mode Override",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
-                    )
+                    Text("Page Dark Mode Override", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = siteDarkModeOverride == "AUTO",
@@ -160,6 +162,69 @@ fun SiteControlsBottomSheet(
                             selected = siteDarkModeOverride == "LIGHT",
                             onClick = { onSelectSiteThemeOverride("LIGHT") },
                             label = { Text(stringResource(R.string.site_theme_light)) }
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Site View Mode", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = siteDesktopModeOverride == "AUTO",
+                            onClick = { onSelectSiteDesktopOverride("AUTO") },
+                            label = { Text("Default") }
+                        )
+                        FilterChip(
+                            selected = siteDesktopModeOverride == "DESKTOP",
+                            onClick = { onSelectSiteDesktopOverride("DESKTOP") },
+                            label = { Text("Desktop") }
+                        )
+                        FilterChip(
+                            selected = siteDesktopModeOverride == "MOBILE",
+                            onClick = { onSelectSiteDesktopOverride("MOBILE") },
+                            label = { Text("Mobile") }
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("JavaScript for This Site", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = siteJavaScriptOverride == "AUTO",
+                            onClick = { onSelectSiteJsOverride("AUTO") },
+                            label = { Text("Default") }
+                        )
+                        FilterChip(
+                            selected = siteJavaScriptOverride == "ALLOW",
+                            onClick = { onSelectSiteJsOverride("ALLOW") },
+                            label = { Text("Allow") }
+                        )
+                        FilterChip(
+                            selected = siteJavaScriptOverride == "BLOCK",
+                            onClick = { onSelectSiteJsOverride("BLOCK") },
+                            label = { Text("Block") }
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Images for This Site", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = siteLoadImagesOverride == "AUTO",
+                            onClick = { onSelectSiteImagesOverride("AUTO") },
+                            label = { Text("Default") }
+                        )
+                        FilterChip(
+                            selected = siteLoadImagesOverride == "ALLOW",
+                            onClick = { onSelectSiteImagesOverride("ALLOW") },
+                            label = { Text("Load") }
+                        )
+                        FilterChip(
+                            selected = siteLoadImagesOverride == "BLOCK",
+                            onClick = { onSelectSiteImagesOverride("BLOCK") },
+                            label = { Text("Block") }
                         )
                     }
                 }
@@ -195,7 +260,7 @@ fun SiteControlsBottomSheet(
             HorizontalDivider()
 
             Text(
-                text = "Blocked Domains on This Tab (${domainEntries.size})",
+                text = "Blocked Domains on This Tab (${tabStats.blockedDomains.size})",
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 13.sp
             )
@@ -207,12 +272,12 @@ fun SiteControlsBottomSheet(
                     color = MaterialTheme.colorScheme.secondary
                 )
             } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 200.dp)) {
-                    items(domainEntries, key = { it.key }) { entry ->
+                Column {
+                    domainEntries.forEach { entry ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 5.dp),
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -256,3 +321,4 @@ fun SiteControlsBottomSheet(
         }
     }
 }
+

@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.akash.desktopbrowser.model.AddressBarPosition
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.BrowserSettings
@@ -49,8 +50,10 @@ class BrowserSettingsDataStore(context: Context) {
                 darkScheduleStartHour = (prefs[KEY_DARK_START_HOUR] ?: 20).coerceIn(0, 23),
                 darkScheduleEndHour = (prefs[KEY_DARK_END_HOUR] ?: 7).coerceIn(0, 23),
                 isCompactWindowLayout = prefs[KEY_COMPACT_LAYOUT] ?: false,
+                addressBarPosition = AddressBarPosition.fromId(prefs[KEY_ADDRESS_BAR_POSITION]),
                 fontSizeSp = (prefs[KEY_FONT_SIZE] ?: 16).coerceIn(12, 24),
                 defaultZoomPercent = (prefs[KEY_ZOOM_PERCENT] ?: 100).coerceIn(50, 200),
+                loadImages = prefs[KEY_LOAD_IMAGES] ?: true,
                 maxTabCount = (prefs[KEY_MAX_TABS] ?: 8).coerceIn(4, 16),
                 javaScriptEnabled = prefs[KEY_JAVASCRIPT] ?: true,
                 cookiesEnabled = prefs[KEY_COOKIES] ?: true,
@@ -73,7 +76,15 @@ class BrowserSettingsDataStore(context: Context) {
                 showHomepageShortcuts = prefs[KEY_SHOW_SHORTCUTS] ?: true,
                 showRecentlyVisited = prefs[KEY_SHOW_RECENTS] ?: true,
                 homepageBackground = HomepageBackground.fromId(prefs[KEY_HOMEPAGE_BG]),
-                customBackgroundUrl = prefs[KEY_CUSTOM_BG_URL] ?: ""
+                customBackgroundUrl = prefs[KEY_CUSTOM_BG_URL] ?: "",
+                toolbarShowHome = prefs[KEY_TOOLBAR_SHOW_HOME] ?: true,
+                toolbarShowBookmarks = prefs[KEY_TOOLBAR_SHOW_BOOKMARKS] ?: true,
+                toolbarShowDownloads = prefs[KEY_TOOLBAR_SHOW_DOWNLOADS] ?: true,
+                toolbarShowDesktopToggle = prefs[KEY_TOOLBAR_SHOW_DESKTOP] ?: true,
+                toolbarShowShield = prefs[KEY_TOOLBAR_SHOW_SHIELD] ?: true,
+                gestureSwipeNavEnabled = prefs[KEY_GESTURE_SWIPE_NAV] ?: true,
+                gestureSwipeTabSwitchEnabled = prefs[KEY_GESTURE_SWIPE_TABS] ?: true,
+                gesturePullToRefreshEnabled = prefs[KEY_GESTURE_PULL_REFRESH] ?: true
             )
         }
 
@@ -93,8 +104,10 @@ class BrowserSettingsDataStore(context: Context) {
             prefs[KEY_DARK_START_HOUR] = settings.darkScheduleStartHour.coerceIn(0, 23)
             prefs[KEY_DARK_END_HOUR] = settings.darkScheduleEndHour.coerceIn(0, 23)
             prefs[KEY_COMPACT_LAYOUT] = settings.isCompactWindowLayout
+            prefs[KEY_ADDRESS_BAR_POSITION] = settings.addressBarPosition.id
             prefs[KEY_FONT_SIZE] = settings.fontSizeSp.coerceIn(12, 24)
             prefs[KEY_ZOOM_PERCENT] = settings.defaultZoomPercent.coerceIn(50, 200)
+            prefs[KEY_LOAD_IMAGES] = settings.loadImages
             prefs[KEY_MAX_TABS] = settings.maxTabCount.coerceIn(4, 16)
             prefs[KEY_JAVASCRIPT] = settings.javaScriptEnabled
             prefs[KEY_COOKIES] = settings.cookiesEnabled
@@ -117,6 +130,14 @@ class BrowserSettingsDataStore(context: Context) {
             prefs[KEY_SHOW_RECENTS] = settings.showRecentlyVisited
             prefs[KEY_HOMEPAGE_BG] = settings.homepageBackground.id
             prefs[KEY_CUSTOM_BG_URL] = settings.customBackgroundUrl
+            prefs[KEY_TOOLBAR_SHOW_HOME] = settings.toolbarShowHome
+            prefs[KEY_TOOLBAR_SHOW_BOOKMARKS] = settings.toolbarShowBookmarks
+            prefs[KEY_TOOLBAR_SHOW_DOWNLOADS] = settings.toolbarShowDownloads
+            prefs[KEY_TOOLBAR_SHOW_DESKTOP] = settings.toolbarShowDesktopToggle
+            prefs[KEY_TOOLBAR_SHOW_SHIELD] = settings.toolbarShowShield
+            prefs[KEY_GESTURE_SWIPE_NAV] = settings.gestureSwipeNavEnabled
+            prefs[KEY_GESTURE_SWIPE_TABS] = settings.gestureSwipeTabSwitchEnabled
+            prefs[KEY_GESTURE_PULL_REFRESH] = settings.gesturePullToRefreshEnabled
         }
     }
 
@@ -138,8 +159,10 @@ class BrowserSettingsDataStore(context: Context) {
         private val KEY_DARK_START_HOUR = intPreferencesKey("dark_schedule_start_hour")
         private val KEY_DARK_END_HOUR = intPreferencesKey("dark_schedule_end_hour")
         private val KEY_COMPACT_LAYOUT = booleanPreferencesKey("is_compact_window_layout")
+        private val KEY_ADDRESS_BAR_POSITION = stringPreferencesKey("address_bar_position")
         private val KEY_FONT_SIZE = intPreferencesKey("font_size_sp")
         private val KEY_ZOOM_PERCENT = intPreferencesKey("default_zoom_percent")
+        private val KEY_LOAD_IMAGES = booleanPreferencesKey("load_images")
         private val KEY_MAX_TABS = intPreferencesKey("max_tab_count")
         private val KEY_JAVASCRIPT = booleanPreferencesKey("javascript_enabled")
         private val KEY_COOKIES = booleanPreferencesKey("cookies_enabled")
@@ -162,6 +185,14 @@ class BrowserSettingsDataStore(context: Context) {
         private val KEY_SHOW_RECENTS = booleanPreferencesKey("show_recently_visited")
         private val KEY_HOMEPAGE_BG = stringPreferencesKey("homepage_bg")
         private val KEY_CUSTOM_BG_URL = stringPreferencesKey("custom_bg_url")
+        private val KEY_TOOLBAR_SHOW_HOME = booleanPreferencesKey("toolbar_show_home")
+        private val KEY_TOOLBAR_SHOW_BOOKMARKS = booleanPreferencesKey("toolbar_show_bookmarks")
+        private val KEY_TOOLBAR_SHOW_DOWNLOADS = booleanPreferencesKey("toolbar_show_downloads")
+        private val KEY_TOOLBAR_SHOW_DESKTOP = booleanPreferencesKey("toolbar_show_desktop")
+        private val KEY_TOOLBAR_SHOW_SHIELD = booleanPreferencesKey("toolbar_show_shield")
+        private val KEY_GESTURE_SWIPE_NAV = booleanPreferencesKey("gesture_swipe_nav")
+        private val KEY_GESTURE_SWIPE_TABS = booleanPreferencesKey("gesture_swipe_tabs")
+        private val KEY_GESTURE_PULL_REFRESH = booleanPreferencesKey("gesture_pull_refresh")
 
         private fun defaultSoftwareRenderingForEnvironment(): Boolean {
             val hardware = Build.HARDWARE.orEmpty().lowercase()

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.akash.desktopbrowser.data.CustomSearchValidation
 import com.akash.desktopbrowser.data.FilterListEntity
+import com.akash.desktopbrowser.model.AddressBarPosition
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.BrowserSettings
@@ -80,6 +81,12 @@ fun BrowserSettingsScreen(
     onClearSiteData: (Boolean, Boolean, Boolean) -> Unit,
     onOpenClearBrowsingData: () -> Unit = {},
     onOpenSitePermissions: () -> Unit = {},
+    onOpenUserscripts: () -> Unit = {},
+    onOpenCustomizeHomepage: () -> Unit = {},
+    onImportBookmarks: () -> Unit = {},
+    onExportBookmarks: () -> Unit = {},
+    onBackupSettings: () -> Unit = {},
+    onRestoreSettings: () -> Unit = {},
     onTrimMemory: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -582,7 +589,186 @@ fun BrowserSettingsScreen(
                     )
                 }
 
-                // SECTION 5: ABOUT
+                // SECTION 5: READING & WEB TOOLS
+                SettingsSectionCard(
+                    title = stringResource(R.string.settings_section_reading),
+                    icon = AppIcons.TextFields()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Default Text Size", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("${settings.fontSizeSp}sp (12–24sp)", fontSize = 11.sp, color = MaterialTheme.colorScheme.secondary)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = {
+                                onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp - 2).coerceIn(12, 24)) }
+                            }) { Text("-A", fontSize = 12.sp) }
+                            OutlinedButton(onClick = {
+                                onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp + 2).coerceIn(12, 24)) }
+                            }) { Text("+A", fontSize = 12.sp) }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Default Page Zoom", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("${settings.defaultZoomPercent}%", fontSize = 11.sp, color = MaterialTheme.colorScheme.secondary)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = {
+                                onUpdateSettings { it.copy(defaultZoomPercent = (it.defaultZoomPercent - 10).coerceIn(50, 200)) }
+                            }) { Text("-", fontSize = 13.sp) }
+                            OutlinedButton(onClick = {
+                                onUpdateSettings { it.copy(defaultZoomPercent = (it.defaultZoomPercent + 10).coerceIn(50, 200)) }
+                            }) { Text("+", fontSize = 13.sp) }
+                        }
+                    }
+
+                    SettingsToggleRow(
+                        title = "Load Webpage Images",
+                        subtitle = "Disable to save mobile data and speed up slow connections",
+                        checked = settings.loadImages,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(loadImages = c) } },
+                        switchModifier = Modifier.testTag("settings_load_images_switch")
+                    )
+                }
+
+                // SECTION 6: TOOLBAR & GESTURES CUSTOMIZATION
+                SettingsSectionCard(
+                    title = stringResource(R.string.settings_section_customization),
+                    icon = AppIcons.Swipe()
+                ) {
+                    Text("Address Bar Position", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AddressBarPosition.entries.forEach { pos ->
+                            FilterChip(
+                                selected = settings.addressBarPosition == pos,
+                                onClick = { onUpdateSettings { it.copy(addressBarPosition = pos) } },
+                                label = { Text(pos.label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+                    Text("Toolbar Buttons", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    SettingsToggleRow(
+                        title = "Show Home Button",
+                        subtitle = "Display quick Home icon in toolbar",
+                        checked = settings.toolbarShowHome,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(toolbarShowHome = c) } }
+                    )
+                    SettingsToggleRow(
+                        title = "Show Site Shield Badge",
+                        subtitle = "Show ad & tracker counter badge on toolbar",
+                        checked = settings.toolbarShowShield,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(toolbarShowShield = c) } }
+                    )
+                    SettingsToggleRow(
+                        title = "Show Bookmarks & Downloads",
+                        subtitle = "Display Bookmarks and Downloads shortcuts in desktop toolbar",
+                        checked = settings.toolbarShowBookmarks && settings.toolbarShowDownloads,
+                        onCheckedChange = { c ->
+                            onUpdateSettings { it.copy(toolbarShowBookmarks = c, toolbarShowDownloads = c) }
+                        }
+                    )
+                    SettingsToggleRow(
+                        title = "Show PC / Mobile Toggle Pill",
+                        subtitle = "Display quick User-Agent switch inside address bar",
+                        checked = settings.toolbarShowDesktopToggle,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(toolbarShowDesktopToggle = c) } }
+                    )
+
+                    HorizontalDivider()
+                    Text("Gesture Controls", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    SettingsToggleRow(
+                        title = "Swipe Address Bar to Switch Tabs",
+                        subtitle = "Swipe left or right across the address bar to switch tabs",
+                        checked = settings.gestureSwipeTabSwitchEnabled,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(gestureSwipeTabSwitchEnabled = c) } }
+                    )
+                    SettingsToggleRow(
+                        title = "Edge Swipe Navigation",
+                        subtitle = "Swipe inward from left/right screen edge for Back & Forward",
+                        checked = settings.gestureSwipeNavEnabled,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(gestureSwipeNavEnabled = c) } }
+                    )
+                    SettingsToggleRow(
+                        title = "Pull-to-Refresh Handle",
+                        subtitle = "Drag down from the top edge of a webpage to reload",
+                        checked = settings.gesturePullToRefreshEnabled,
+                        onCheckedChange = { c -> onUpdateSettings { it.copy(gesturePullToRefreshEnabled = c) } }
+                    )
+
+                    OutlinedButton(
+                        onClick = onOpenCustomizeHomepage,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(AppIcons.Image(), contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Customize Homepage & Wallpaper", fontSize = 12.sp)
+                    }
+                }
+
+                // SECTION 7: ADD-ONS, IMPORT & BACKUP
+                SettingsSectionCard(
+                    title = stringResource(R.string.settings_section_backup),
+                    icon = AppIcons.Backup()
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenUserscripts,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_open_userscripts_button")
+                    ) {
+                        Icon(AppIcons.Extension(), contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Manage UserScripts (.user.js)", fontSize = 12.sp)
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onImportBookmarks,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Import Bookmarks", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onExportBookmarks,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Export HTML", fontSize = 12.sp)
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onBackupSettings,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_backup_json_button")
+                        ) {
+                            Text("Backup Data", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onRestoreSettings,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_restore_json_button")
+                        ) {
+                            Text("Restore Backup", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                // SECTION 8: ABOUT
                 SettingsSectionCard(
                     title = stringResource(R.string.settings_section_about),
                     icon = Icons.Default.Info
@@ -593,7 +779,7 @@ fun BrowserSettingsScreen(
                         fontSize = 14.sp
                     )
                     Text(
-                        text = "Fast, lightweight Android Desktop Browser built with Kotlin, Jetpack Compose, built-in Ad & Tracker Blocker, HTTPS-Only protection, Incognito isolation, Picture-in-Picture, and AMOLED Dark Mode.",
+                        text = "Fast, lightweight Android Desktop Browser built with Kotlin, Jetpack Compose, built-in Ad & Tracker Blocker, HTTPS-Only protection, Incognito isolation, UserScripts, Reading Tools, Picture-in-Picture, and AMOLED Dark Mode.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.secondary
                     )

@@ -17,11 +17,13 @@ import androidx.lifecycle.viewModelScope
 import com.akash.desktopbrowser.adblock.AdBlockFilterUpdateWorker
 import com.akash.desktopbrowser.adblock.AdBlockManager
 import com.akash.desktopbrowser.adblock.TabAdBlockStats
+import com.akash.desktopbrowser.data.BookmarkImportExportHelper
 import com.akash.desktopbrowser.data.BrowserRepository
 import com.akash.desktopbrowser.data.CustomSearchValidation
 import com.akash.desktopbrowser.data.FilterListEntity
 import com.akash.desktopbrowser.data.SiteControlEntity
 import com.akash.desktopbrowser.data.SitePermissionEntity
+import com.akash.desktopbrowser.data.UserscriptParser
 import com.akash.desktopbrowser.engine.BrowserWebViewPool
 import com.akash.desktopbrowser.engine.WebEngineCallbacks
 import com.akash.desktopbrowser.engine.WebErrorClassifier
@@ -35,13 +37,20 @@ import com.akash.desktopbrowser.model.BookmarkItem
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.BrowserTab
+import com.akash.desktopbrowser.model.ClosedTabRecord
 import com.akash.desktopbrowser.model.DownloadItem
 import com.akash.desktopbrowser.model.DownloadState
 import com.akash.desktopbrowser.model.HistoryClearRange
 import com.akash.desktopbrowser.model.HomepageBackground
+import com.akash.desktopbrowser.model.LinkContextTarget
 import com.akash.desktopbrowser.model.NetworkErrorKind
+import com.akash.desktopbrowser.model.PageSourceState
+import com.akash.desktopbrowser.model.ReadLaterItem
+import com.akash.desktopbrowser.model.SavedWebPageItem
 import com.akash.desktopbrowser.model.ShortcutItem
 import com.akash.desktopbrowser.model.SuggestionItem
+import com.akash.desktopbrowser.model.UserscriptItem
+import com.akash.desktopbrowser.model.WebPageInfo
 import com.akash.desktopbrowser.model.WebsiteDarkMode
 import com.akash.desktopbrowser.navigation.NavigationController
 import com.akash.desktopbrowser.security.SecurityUtils
@@ -59,6 +68,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -78,8 +89,20 @@ enum class BrowserModal {
     INCOGNITO_INFO,
     SECURITY_INFO,
     CLEAR_BROWSING_DATA,
-    SITE_PERMISSIONS
+    SITE_PERMISSIONS,
+    READ_LATER,
+    SAVED_PAGES,
+    USERSCRIPTS,
+    TRANSLATE_PAGE,
+    WEB_PAGE_INFO
 }
+
+data class FindInPageState(
+    val visible: Boolean = false,
+    val query: String = "",
+    val activeMatch: Int = 0,
+    val totalMatches: Int = 0
+)
 
 data class ExternalSchemePrompt(
     val tabId: String,
@@ -139,6 +162,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val bookmarks = bookmarkManager.bookmarksFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val history = historyManager.historyFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val shortcuts = repository.shortcutsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val readLaterItems: StateFlow<List<ReadLaterItem>> =
+        repository.readLaterFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val userscripts: StateFlow<List<UserscriptItem>> =
+        repository.userscriptsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val siteControls: StateFlow<List<SiteControlEntity>> =
         repository.siteControlsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -207,6 +234,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _requiresIncognitoUnlock = MutableStateFlow(false)
     val requiresIncognitoUnlock: StateFlow<Boolean> = _requiresIncognitoUnlock.asStateFlow()
+
+    private val _savedWebPages = MutableStateFlow<List<SavedWebPageItem>>(emptyList())
+    val savedWebPages: StateFlow<List<SavedWebPageItem>> = _savedWebPages.asStateFlow()
+
+    private val _recentlyClosedTabs = MutableStateFlow<List<ClosedTabRecord>>(emptyList())
+    val recentlyClosedTabs: StateFlow<List<ClosedTabRecord>> = _recentlyClosedTabs.asStateFlow()
+
+    private val _findInPageState = MutableStateFlow(FindInPageState())
+    val findInPageState: StateFlow<FindInPageState> = _findInPageState.asStateFlow()
+
+    private val _pageSourceState = MutableStateFlow<PageSourceState?>(null)
+    val pageSourceState: StateFlow<PageSourceState?> = _pageSourceState.asStateFlow()
+
+    private val _webPageInfo = MutableStateFlow<WebPageInfo?>(null)
+    val webPageInfo: StateFlow<WebPageInfo?> = _webPageInfo.asStateFlow()
+
+    private val _linkLongPressTarget = MutableStateFlow<LinkContextTarget?>(null)
+    val linkLongPressTarget: StateFlow<LinkContextTarget?> = _linkLongPressTarget.asStateFlow()
+
+    private val _translatedTabOriginalUrls = MutableStateFlow<Map<String, String>>(emptyMap())
+    val translatedTabOriginalUrls: StateFlow<Map<String, String>> = _translatedTabOriginalUrls.asStateFlow()
 
     var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
     var pendingFileChooserAction: ((ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean)? = null
@@ -529,6 +577,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         override fun onExitVideoFullscreen() {
             onExitFullscreenAction?.invoke()
         }
+
+        override fun onFindResults(
+            tabId: String,
+            activeMatchOrdinal: Int,
+            numberOfMatches: Int,
+            isDoneCounting: Boolean
+        ) {
+            if (tabId == activeTabId.value) {
+                _findInPageState.value = _findInPageState.value.copy(
+                    activeMatch = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0,
+                    totalMatches = numberOfMatches
+                )
+            }
+        }
+
+        override fun onLinkLongPressed(tabId: String, target: LinkContextTarget) {
+            if (tabId == activeTabId.value) {
+                _linkLongPressTarget.value = target
+            }
+        }
     }
 
     val webViewPool = BrowserWebViewPool(
@@ -561,9 +629,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         viewModelScope.launch {
-            combine(settings, siteControls, activeTab) { current, controls, tab ->
-                Triple(current, controls, tab)
-            }.collect { (current, controls, tab) ->
+            _savedWebPages.value = repository.listSavedWebPages()
+        }
+
+        viewModelScope.launch {
+            combine(settings, siteControls, activeTab, userscripts) { current, controls, tab, scripts ->
+                listOf(current, controls, tab, scripts)
+            }.collect { values ->
+                val current = values[0] as BrowserSettings
+                @Suppress("UNCHECKED_CAST")
+                val controls = values[1] as List<SiteControlEntity>
+                val tab = values[2] as BrowserTab?
+                @Suppress("UNCHECKED_CAST")
+                val scripts = values[3] as List<UserscriptItem>
+
                 val uiMode = getApplication<Application>().resources.configuration.uiMode and
                     Configuration.UI_MODE_NIGHT_MASK
                 val isSystemDark = uiMode == Configuration.UI_MODE_NIGHT_YES
@@ -574,7 +653,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 )
                 val darkMap = controls.associate { it.host.lowercase() to it.darkModeOverride }
                 val insecureMap = controls.associate { it.host.lowercase() to it.allowInsecureContent }
-                webViewPool.updateGlobalSettings(current, isAppDark, darkMap, insecureMap)
+                val jsMap = controls.associate { it.host.lowercase() to it.javaScriptOverride }
+                val imagesMap = controls.associate { it.host.lowercase() to it.loadImagesOverride }
+                val desktopMap = controls.associate { it.host.lowercase() to it.desktopModeOverride }
+                webViewPool.updateGlobalSettings(
+                    settings = current,
+                    appDarkEffective = isAppDark,
+                    siteDarkMap = darkMap,
+                    siteInsecureMap = insecureMap,
+                    siteJsMap = jsMap,
+                    siteImagesMap = imagesMap,
+                    siteDesktopMap = desktopMap,
+                    userscripts = scripts
+                )
 
                 if (current.homepageBackground == HomepageBackground.CUSTOM_IMAGE &&
                     current.customBackgroundUrl.isNotBlank() &&
@@ -645,6 +736,40 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { persistSession() }
     }
 
+    fun openLinkInBackgroundTab(url: String, isIncognito: Boolean = activeTab.value?.isIncognito == true) {
+        val currentSettings = settings.value
+        val tab = tabManager.openTab(
+            url = url,
+            isIncognito = isIncognito,
+            isDesktopMode = currentSettings.desktopModeDefault,
+            zoomPercent = currentSettings.defaultZoomPercent,
+            maxTabs = currentSettings.maxTabCount,
+            select = false
+        )
+        if (tab == null) {
+            _toastMessage.value = "Tab limit reached (${currentSettings.maxTabCount} tabs)."
+            return
+        }
+        _toastMessage.value = "Opened in background tab"
+        viewModelScope.launch { persistSession() }
+    }
+
+    fun switchToNextTab() {
+        val list = tabs.value
+        if (list.size <= 1) return
+        val idx = list.indexOfFirst { it.id == activeTabId.value }.coerceAtLeast(0)
+        val nextIdx = (idx + 1) % list.size
+        selectTab(list[nextIdx].id)
+    }
+
+    fun switchToPreviousTab() {
+        val list = tabs.value
+        if (list.size <= 1) return
+        val idx = list.indexOfFirst { it.id == activeTabId.value }.coerceAtLeast(0)
+        val prevIdx = if (idx == 0) list.lastIndex else idx - 1
+        selectTab(list[prevIdx].id)
+    }
+
     fun closeTab(tabId: String) {
         cancelLoadTimeout(tabId)
         val currentSettings = settings.value
@@ -654,6 +779,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             zoomPercent = currentSettings.defaultZoomPercent
         )
         if (closing != null) {
+            recordClosedTab(closing)
+            _translatedTabOriginalUrls.value = _translatedTabOriginalUrls.value - closing.id
             webViewPool.destroyTab(closing.id, closing.isIncognito, remainingIncognito)
             _favicons.value = _favicons.value - closing.id
         }
@@ -672,9 +799,50 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 zoomPercent = currentSettings.defaultZoomPercent
             )
             if (closing != null) {
+                recordClosedTab(closing)
+                _translatedTabOriginalUrls.value = _translatedTabOriginalUrls.value - closing.id
                 webViewPool.destroyTab(closing.id, closing.isIncognito, remainingIncognito)
                 _favicons.value = _favicons.value - closing.id
             }
+        }
+        syncAddressToActiveTab()
+        viewModelScope.launch { persistSession() }
+    }
+
+    private fun recordClosedTab(tab: BrowserTab) {
+        if (tab.isIncognito) return
+        if (tab.url == BrowserConstants.HOME_URL || tab.url.isBlank()) return
+        val record = ClosedTabRecord(
+            url = tab.url,
+            title = tab.title.ifBlank { tab.url },
+            isDesktopMode = tab.isDesktopMode,
+            zoomPercent = tab.zoomPercent
+        )
+        _recentlyClosedTabs.value = (listOf(record) + _recentlyClosedTabs.value)
+            .distinctBy { it.url }
+            .take(20)
+    }
+
+    fun reopenClosedTab(recordId: String? = null) {
+        val list = _recentlyClosedTabs.value
+        val target = if (recordId != null) list.firstOrNull { it.id == recordId } else list.firstOrNull()
+        if (target == null) {
+            _toastMessage.value = "No recently closed tabs"
+            return
+        }
+        _recentlyClosedTabs.value = list.filterNot { it.id == target.id }
+        val currentSettings = settings.value
+        val reopened = tabManager.openTab(
+            url = target.url,
+            isIncognito = false,
+            isDesktopMode = target.isDesktopMode,
+            zoomPercent = target.zoomPercent,
+            maxTabs = currentSettings.maxTabCount,
+            select = true
+        )
+        if (reopened == null) {
+            _toastMessage.value = "Tab limit reached (${currentSettings.maxTabCount} tabs)."
+            return
         }
         syncAddressToActiveTab()
         viewModelScope.launch { persistSession() }
@@ -1304,6 +1472,417 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+    }
+
+    fun setSiteDesktopModeOverride(host: String, mode: String) {
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            repository.setSiteDesktopModeOverride(host, mode)
+            _toastMessage.value = "Desktop view override ($mode) saved for $host"
+            activeTab.value?.let { tab ->
+                if (tab.url != BrowserConstants.HOME_URL) {
+                    webViewPool.findWebView(tab.id)?.reload()
+                }
+            }
+        }
+    }
+
+    fun setSiteJavaScriptOverride(host: String, mode: String) {
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            repository.setSiteJavaScriptOverride(host, mode)
+            _toastMessage.value = "JavaScript setting ($mode) saved for $host"
+            activeTab.value?.let { tab ->
+                if (tab.url != BrowserConstants.HOME_URL) {
+                    webViewPool.findWebView(tab.id)?.reload()
+                }
+            }
+        }
+    }
+
+    fun setSiteLoadImagesOverride(host: String, mode: String) {
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            repository.setSiteLoadImagesOverride(host, mode)
+            _toastMessage.value = "Images setting ($mode) saved for $host"
+            activeTab.value?.let { tab ->
+                if (tab.url != BrowserConstants.HOME_URL) {
+                    webViewPool.findWebView(tab.id)?.reload()
+                }
+            }
+        }
+    }
+
+    // --- Link Context Menu & Quick Download ---
+
+    fun dismissLinkContextTarget() {
+        _linkLongPressTarget.value = null
+    }
+
+    fun downloadResourceUrl(url: String) {
+        val cleanUrl = url.trim()
+        if (!SecurityUtils.isHttpOrHttpsUrl(cleanUrl)) {
+            _toastMessage.value = "Only HTTP/HTTPS downloads are supported"
+            return
+        }
+        val guessed = SecurityUtils.sanitizeFileName(
+            cleanUrl.substringAfterLast('/').substringBefore('?').ifBlank { "download_${System.currentTimeMillis()}" }
+        )
+        startEnqueuedDownload(
+            url = cleanUrl,
+            fileName = guessed,
+            userAgent = BrowserConstants.DESKTOP_USER_AGENT,
+            mimeType = "application/octet-stream",
+            isIncognito = activeTab.value?.isIncognito == true
+        )
+    }
+
+    // --- Find in Page ---
+
+    fun openFindInPage() {
+        val tab = activeTab.value ?: return
+        if (tab.url == BrowserConstants.HOME_URL) {
+            _toastMessage.value = "Open a webpage to search inside it"
+            return
+        }
+        _findInPageState.value = FindInPageState(visible = true)
+    }
+
+    fun closeFindInPage() {
+        activeTab.value?.let { webViewPool.clearFindMatches(it.id) }
+        _findInPageState.value = FindInPageState()
+    }
+
+    fun updateFindQuery(query: String) {
+        _findInPageState.value = _findInPageState.value.copy(query = query)
+        val tabId = activeTab.value?.id ?: return
+        webViewPool.findInPage(tabId, query)
+    }
+
+    fun findNextMatch() {
+        val tabId = activeTab.value?.id ?: return
+        webViewPool.findNext(tabId, forward = true)
+    }
+
+    fun findPreviousMatch() {
+        val tabId = activeTab.value?.id ?: return
+        webViewPool.findNext(tabId, forward = false)
+    }
+
+    // --- Reading & Web Tools (Translate, Font Size, Images, Save Page, Read Later, Source, Info) ---
+
+    fun translateCurrentPage(targetLangCode: String) {
+        val tab = activeTab.value ?: return
+        if (!SecurityUtils.isHttpOrHttpsUrl(tab.url)) {
+            _toastMessage.value = "Open a web page to translate"
+            return
+        }
+        val originalUrl = _translatedTabOriginalUrls.value[tab.id] ?: tab.url
+        _translatedTabOriginalUrls.value = _translatedTabOriginalUrls.value + (tab.id to originalUrl)
+        val encoded = URLEncoder.encode(originalUrl, "UTF-8")
+        val translateUrl = "https://translate.google.com/translate?sl=auto&tl=$targetLangCode&u=$encoded"
+        _activeModal.value = BrowserModal.NONE
+        navigateToUrl(translateUrl)
+    }
+
+    fun restoreOriginalUntranslatedPage() {
+        val tab = activeTab.value ?: return
+        val originalUrl = _translatedTabOriginalUrls.value[tab.id] ?: return
+        _translatedTabOriginalUrls.value = _translatedTabOriginalUrls.value - tab.id
+        _activeModal.value = BrowserModal.NONE
+        navigateToUrl(originalUrl)
+    }
+
+    fun adjustFontSize(deltaSp: Int) {
+        val updated = (settings.value.fontSizeSp + deltaSp).coerceIn(12, 24)
+        updateSettings { it.copy(fontSizeSp = updated) }
+        _toastMessage.value = "Default text size: ${updated}sp"
+    }
+
+    fun toggleLoadImages() {
+        val next = !settings.value.loadImages
+        updateSettings { it.copy(loadImages = next) }
+        _toastMessage.value = if (next) "Page images enabled" else "Page images paused (data saver)"
+    }
+
+    fun saveCurrentPageOffline() {
+        val tab = activeTab.value ?: return
+        if (!SecurityUtils.isHttpOrHttpsUrl(tab.url)) {
+            _toastMessage.value = "Open a web page to save it offline"
+            return
+        }
+        val safeTitle = SecurityUtils.sanitizeFileName(tab.title.ifBlank { SecurityUtils.extractHost(tab.url) }, "page")
+            .take(48)
+        val fileName = "${safeTitle}_${System.currentTimeMillis()}.html"
+        val destFile = File(repository.getSavedPagesDir(), fileName)
+        webViewPool.captureOfflineHtmlSnapshot(tab.id, tab.url, destFile) { ok ->
+            viewModelScope.launch {
+                if (ok) {
+                    _savedWebPages.value = repository.listSavedWebPages()
+                    _toastMessage.value = "Saved page for offline reading"
+                } else {
+                    _toastMessage.value = "Could not save webpage snapshot"
+                }
+            }
+        }
+    }
+
+    fun refreshSavedPagesList() {
+        viewModelScope.launch {
+            _savedWebPages.value = repository.listSavedWebPages()
+        }
+    }
+
+    fun openSavedPage(item: SavedWebPageItem) {
+        _activeModal.value = BrowserModal.NONE
+        navigateToUrl("https://appassets.androidplatform.net/saved/${item.fileName}")
+    }
+
+    fun deleteSavedPage(item: SavedWebPageItem) {
+        viewModelScope.launch {
+            repository.deleteSavedWebPage(item.filePath)
+            _savedWebPages.value = repository.listSavedWebPages()
+            _toastMessage.value = "Deleted saved page"
+        }
+    }
+
+    fun addCurrentPageToReadLater() {
+        val tab = activeTab.value ?: return
+        if (!SecurityUtils.isHttpOrHttpsUrl(tab.url)) {
+            _toastMessage.value = "Open a webpage to save for later"
+            return
+        }
+        viewModelScope.launch {
+            val existing = readLaterItems.value.firstOrNull { it.url == tab.url }
+            if (existing != null) {
+                _toastMessage.value = "Already in Read Later"
+                return@launch
+            }
+            repository.saveReadLater(
+                ReadLaterItem(
+                    title = tab.title.ifBlank { tab.url },
+                    url = tab.url
+                )
+            )
+            _toastMessage.value = "Added to Read Later"
+        }
+    }
+
+    fun toggleReadLaterDone(item: ReadLaterItem) {
+        viewModelScope.launch {
+            repository.saveReadLater(item.copy(isRead = !item.isRead))
+        }
+    }
+
+    fun deleteReadLater(id: String) {
+        viewModelScope.launch { repository.deleteReadLater(id) }
+    }
+
+    fun openViewPageSource() {
+        val tab = activeTab.value ?: return
+        if (tab.url == BrowserConstants.HOME_URL) {
+            _toastMessage.value = "Open a webpage to view its HTML source"
+            return
+        }
+        webViewPool.extractPageSource(tab.id) { html ->
+            _pageSourceState.value = PageSourceState(
+                url = tab.url,
+                title = tab.title.ifBlank { tab.url },
+                htmlSource = html.ifBlank { "<!-- No HTML source available -->" }
+            )
+        }
+    }
+
+    fun closeViewPageSource() {
+        _pageSourceState.value = null
+    }
+
+    fun openWebpageInfo() {
+        val tab = activeTab.value ?: return
+        val host = SecurityUtils.extractHost(tab.url)
+        val blocked = adBlockTabStats.value[tab.id]?.blockedCount ?: 0
+        val currentSettings = settings.value
+        val controls = siteControls.value.firstOrNull { it.host.equals(host, ignoreCase = true) }
+        val effectiveJs = when (controls?.javaScriptOverride) {
+            "ALLOW" -> true
+            "BLOCK" -> false
+            else -> currentSettings.javaScriptEnabled
+        }
+        val effectiveImages = when (controls?.loadImagesOverride) {
+            "ALLOW" -> true
+            "BLOCK" -> false
+            else -> currentSettings.loadImages
+        }
+        val effectiveDesktop = when (controls?.desktopModeOverride) {
+            "DESKTOP" -> true
+            "MOBILE" -> false
+            else -> tab.isDesktopMode
+        }
+        if (tab.url == BrowserConstants.HOME_URL) {
+            _webPageInfo.value = WebPageInfo(
+                title = "Home",
+                url = tab.url,
+                host = "Internal",
+                isHttps = true,
+                sslErrorMessage = null,
+                isDesktopMode = effectiveDesktop,
+                blockedCount = blocked,
+                adBlockEnabled = currentSettings.adBlockEnabled,
+                safeBrowsingEnabled = currentSettings.safeBrowsingEnabled,
+                cookiesEnabled = currentSettings.cookiesEnabled,
+                javaScriptEnabled = effectiveJs,
+                imagesEnabled = effectiveImages
+            )
+            _activeModal.value = BrowserModal.WEB_PAGE_INFO
+            return
+        }
+        webViewPool.extractPageMetaInfo(tab.id) { charset, description ->
+            _webPageInfo.value = WebPageInfo(
+                title = tab.title.ifBlank { tab.url },
+                url = tab.url,
+                host = host,
+                isHttps = SecurityUtils.isHttpsUrl(tab.url),
+                sslErrorMessage = tab.sslErrorMessage,
+                isDesktopMode = effectiveDesktop,
+                charset = charset,
+                description = description,
+                blockedCount = blocked,
+                adBlockEnabled = currentSettings.adBlockEnabled && (controls?.adBlockEnabled ?: true),
+                safeBrowsingEnabled = currentSettings.safeBrowsingEnabled,
+                cookiesEnabled = currentSettings.cookiesEnabled,
+                javaScriptEnabled = effectiveJs,
+                imagesEnabled = effectiveImages
+            )
+            _activeModal.value = BrowserModal.WEB_PAGE_INFO
+        }
+    }
+
+    // --- UserScripts ---
+
+    fun saveUserscript(existingId: String?, rawSource: String, enabled: Boolean = true) {
+        val trimmed = rawSource.trim()
+        if (trimmed.isEmpty()) {
+            _toastMessage.value = "Script source cannot be empty"
+            return
+        }
+        if (trimmed.toByteArray(Charsets.UTF_8).size > SecurityUtils.MAX_USERSCRIPT_BYTES) {
+            _toastMessage.value = "UserScript exceeds 2 MB safety limit"
+            return
+        }
+        val meta = UserscriptParser.parse(trimmed)
+        viewModelScope.launch {
+            repository.saveUserscript(
+                UserscriptItem(
+                    id = existingId ?: UUID.randomUUID().toString(),
+                    name = meta.name,
+                    version = meta.version,
+                    description = meta.description,
+                    matchPatterns = meta.matches.joinToString(", "),
+                    excludePatterns = meta.excludes.joinToString(", "),
+                    runAt = meta.runAt,
+                    source = trimmed,
+                    enabled = enabled
+                )
+            )
+            _toastMessage.value = "Saved UserScript: ${meta.name}"
+        }
+    }
+
+    fun toggleUserscriptEnabled(item: UserscriptItem) {
+        viewModelScope.launch {
+            repository.saveUserscript(item.copy(enabled = !item.enabled))
+        }
+    }
+
+    fun deleteUserscript(id: String) {
+        viewModelScope.launch {
+            repository.deleteUserscript(id)
+            _toastMessage.value = "UserScript deleted"
+        }
+    }
+
+    // --- Bookmark Import/Export, Backup/Restore & Local Wallpaper ---
+
+    fun exportBookmarksHtml(): String =
+        BookmarkImportExportHelper.exportBookmarksToHtml(bookmarks.value, folders.value)
+
+    fun importBookmarksFromText(rawContent: String) {
+        val parsed = BookmarkImportExportHelper.parseImportedBookmarks(rawContent)
+        if (parsed.isEmpty()) {
+            _toastMessage.value = "No valid HTTP/HTTPS bookmarks found in file"
+            return
+        }
+        val existingUrls = bookmarks.value.map { it.url.lowercase() }.toSet()
+        val toAdd = parsed.filter { it.url.lowercase() !in existingUrls }
+        viewModelScope.launch {
+            if (toAdd.isNotEmpty()) {
+                repository.saveBookmarks(toAdd)
+            }
+            _toastMessage.value = if (toAdd.isNotEmpty()) {
+                "Imported ${toAdd.size} new bookmarks"
+            } else {
+                "All bookmarks in file already exist"
+            }
+        }
+    }
+
+    fun exportSettingsBackupJson(): String =
+        BookmarkImportExportHelper.exportBackupToJson(
+            settings = settings.value,
+            folders = folders.value,
+            bookmarks = bookmarks.value,
+            shortcuts = shortcuts.value,
+            readLater = readLaterItems.value,
+            userscripts = userscripts.value
+        )
+
+    fun restoreSettingsFromJson(rawJson: String) {
+        val bundle = BookmarkImportExportHelper.parseBackupFromJson(rawJson, settings.value)
+        if (bundle == null) {
+            _toastMessage.value = "Invalid backup file"
+            return
+        }
+        viewModelScope.launch {
+            repository.restoreBackupBundle(bundle)
+            _toastMessage.value = "Settings & browser data restored"
+        }
+    }
+
+    fun applyLocalWallpaperUri(uri: Uri) {
+        viewModelScope.launch {
+            val savedToken = repository.saveLocalWallpaperFromUri(uri)
+            if (savedToken == null) {
+                _toastMessage.value = "Could not load selected image"
+                return@launch
+            }
+            lastLoadedCustomBgUrl = ""
+            updateSettings {
+                it.copy(
+                    homepageBackground = HomepageBackground.CUSTOM_IMAGE,
+                    customBackgroundUrl = savedToken
+                )
+            }
+            _toastMessage.value = "Custom homepage wallpaper applied"
+        }
+    }
+
+    fun clearLocalWallpaper() {
+        viewModelScope.launch {
+            repository.clearLocalWallpaper()
+            lastLoadedCustomBgUrl = ""
+            _customHomepageBg.value = null
+            updateSettings {
+                it.copy(
+                    homepageBackground = HomepageBackground.CLEAN_WHITE,
+                    customBackgroundUrl = ""
+                )
+            }
+            _toastMessage.value = "Wallpaper reset to Clean White"
+        }
+    }
+
+    fun showToastMessage(message: String) {
+        _toastMessage.value = message
     }
 
     // --- Phase 6 Theme & Window Controls ---

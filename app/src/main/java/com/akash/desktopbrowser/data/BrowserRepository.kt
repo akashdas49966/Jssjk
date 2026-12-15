@@ -2,6 +2,7 @@ package com.akash.desktopbrowser.data
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.akash.desktopbrowser.model.BookmarkFolder
@@ -10,20 +11,25 @@ import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.BrowserTab
 import com.akash.desktopbrowser.model.DownloadItem
 import com.akash.desktopbrowser.model.HistoryItem
+import com.akash.desktopbrowser.model.ReadLaterItem
+import com.akash.desktopbrowser.model.SavedWebPageItem
 import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.model.ShortcutItem
 import com.akash.desktopbrowser.model.SuggestionItem
+import com.akash.desktopbrowser.model.UserscriptItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
 class BrowserRepository(context: Context) {
 
-    private val dao = BrowserDatabase.getInstance(context).browserDao()
-    private val settingsStore = BrowserSettingsDataStore(context)
+    private val appContext = context.applicationContext
+    private val dao = BrowserDatabase.getInstance(appContext).browserDao()
+    private val settingsStore = BrowserSettingsDataStore(appContext)
     val searchEngineRepository = SearchEngineRepository(settingsStore)
 
     val settingsFlow: Flow<BrowserSettings> = settingsStore.settingsFlow
@@ -70,6 +76,35 @@ class BrowserRepository(context: Context) {
                 url = it.url,
                 iconType = it.iconType,
                 sortOrder = it.sortOrder
+            )
+        }
+    }
+
+    val readLaterFlow: Flow<List<ReadLaterItem>> = dao.observeReadLater().map { list ->
+        list.map {
+            ReadLaterItem(
+                id = it.id,
+                title = it.title,
+                url = it.url,
+                isRead = it.isRead,
+                savedAt = it.savedAt
+            )
+        }
+    }
+
+    val userscriptsFlow: Flow<List<UserscriptItem>> = dao.observeUserscripts().map { list ->
+        list.map {
+            UserscriptItem(
+                id = it.id,
+                name = it.name,
+                version = it.version,
+                description = it.description,
+                matchPatterns = it.matchPatterns,
+                excludePatterns = it.excludePatterns,
+                runAt = it.runAt,
+                source = it.source,
+                enabled = it.enabled,
+                createdAt = it.createdAt
             )
         }
     }
@@ -141,6 +176,10 @@ class BrowserRepository(context: Context) {
         dao.upsertBookmark(BookmarkEntity(item.id, item.title, item.url, item.folderId, item.createdAt))
     }
 
+    suspend fun saveBookmarks(items: List<BookmarkItem>) = withContext(Dispatchers.IO) {
+        dao.upsertBookmarks(items.map { BookmarkEntity(it.id, it.title, it.url, it.folderId, it.createdAt) })
+    }
+
     suspend fun deleteBookmarkById(id: String) = withContext(Dispatchers.IO) {
         dao.deleteBookmarkById(id)
     }
@@ -202,8 +241,104 @@ class BrowserRepository(context: Context) {
         )
     }
 
+    suspend fun saveShortcuts(items: List<ShortcutItem>) = withContext(Dispatchers.IO) {
+        dao.upsertShortcuts(items.map { ShortcutEntity(it.id, it.title, it.url, it.iconType, it.sortOrder) })
+    }
+
     suspend fun deleteShortcut(id: String) = withContext(Dispatchers.IO) {
         dao.deleteShortcutById(id)
+    }
+
+    // --- Read Later ---
+    suspend fun saveReadLater(item: ReadLaterItem) = withContext(Dispatchers.IO) {
+        dao.upsertReadLater(ReadLaterEntity(item.id, item.title, item.url, item.isRead, item.savedAt))
+    }
+
+    suspend fun saveReadLaterAll(items: List<ReadLaterItem>) = withContext(Dispatchers.IO) {
+        dao.upsertReadLaterAll(items.map { ReadLaterEntity(it.id, it.title, it.url, it.isRead, it.savedAt) })
+    }
+
+    suspend fun deleteReadLater(id: String) = withContext(Dispatchers.IO) {
+        dao.deleteReadLater(id)
+    }
+
+    // --- Userscripts ---
+    suspend fun saveUserscript(item: UserscriptItem) = withContext(Dispatchers.IO) {
+        dao.upsertUserscript(
+            UserscriptEntity(
+                id = item.id,
+                name = item.name,
+                version = item.version,
+                description = item.description,
+                matchPatterns = item.matchPatterns,
+                excludePatterns = item.excludePatterns,
+                runAt = item.runAt,
+                source = item.source,
+                enabled = item.enabled,
+                createdAt = item.createdAt
+            )
+        )
+    }
+
+    suspend fun saveUserscripts(items: List<UserscriptItem>) = withContext(Dispatchers.IO) {
+        dao.upsertUserscripts(
+            items.map {
+                UserscriptEntity(
+                    id = it.id,
+                    name = it.name,
+                    version = it.version,
+                    description = it.description,
+                    matchPatterns = it.matchPatterns,
+                    excludePatterns = it.excludePatterns,
+                    runAt = it.runAt,
+                    source = it.source,
+                    enabled = it.enabled,
+                    createdAt = it.createdAt
+                )
+            }
+        )
+    }
+
+    suspend fun deleteUserscript(id: String) = withContext(Dispatchers.IO) {
+        dao.deleteUserscript(id)
+    }
+
+    // --- Saved Offline Webpages (.mht) ---
+    fun getSavedPagesDir(): File {
+        val dir = File(appContext.filesDir, "saved_pages")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    suspend fun listSavedWebPages(): List<SavedWebPageItem> = withContext(Dispatchers.IO) {
+        val dir = getSavedPagesDir()
+        dir.listFiles()
+            ?.filter {
+                it.isFile && (
+                    it.name.endsWith(".html", ignoreCase = true) ||
+                        it.name.endsWith(".htm", ignoreCase = true) ||
+                        it.name.endsWith(".mht", ignoreCase = true) ||
+                        it.name.endsWith(".mhtml", ignoreCase = true)
+                    )
+            }
+            ?.sortedByDescending { it.lastModified() }
+            ?.map { f ->
+                val rawTitle = f.nameWithoutExtension
+                    .replace('_', ' ')
+                    .ifBlank { f.name }
+                SavedWebPageItem(
+                    fileName = f.name,
+                    filePath = f.absolutePath,
+                    title = rawTitle,
+                    sizeBytes = f.length(),
+                    savedAtMs = f.lastModified()
+                )
+            }
+            ?: emptyList()
+    }
+
+    suspend fun deleteSavedWebPage(filePath: String) = withContext(Dispatchers.IO) {
+        runCatching { File(filePath).delete() }
     }
 
     suspend fun loadSavedTabs(): Pair<List<BrowserTab>, String?> = withContext(Dispatchers.IO) {
@@ -244,50 +379,52 @@ class BrowserRepository(context: Context) {
         }
     }
 
+    private suspend fun updateSiteControl(host: String, transform: (SiteControlEntity?) -> SiteControlEntity) =
+        withContext(Dispatchers.IO) {
+            val clean = host.lowercase()
+            if (clean.isBlank()) return@withContext
+            val existing = dao.getSiteControl(clean)
+            dao.upsertSiteControl(transform(existing).copy(host = clean, updatedAt = System.currentTimeMillis()))
+        }
+
     suspend fun getSiteControl(host: String): SiteControlEntity? = withContext(Dispatchers.IO) {
         dao.getSiteControl(host.lowercase())
     }
 
-    suspend fun setSiteAdBlockEnabled(host: String, enabled: Boolean) = withContext(Dispatchers.IO) {
-        val clean = host.lowercase()
-        val existing = dao.getSiteControl(clean)
-        dao.upsertSiteControl(
-            SiteControlEntity(
-                host = clean,
-                adBlockEnabled = enabled,
-                darkModeOverride = existing?.darkModeOverride ?: "AUTO",
-                allowInsecureContent = existing?.allowInsecureContent ?: false,
-                updatedAt = System.currentTimeMillis()
-            )
-        )
+    suspend fun setSiteAdBlockEnabled(host: String, enabled: Boolean) {
+        updateSiteControl(host) { cur ->
+            (cur ?: SiteControlEntity(host)).copy(adBlockEnabled = enabled)
+        }
     }
 
-    suspend fun setSiteDarkModeOverride(host: String, overrideMode: String) = withContext(Dispatchers.IO) {
-        val clean = host.lowercase()
-        val existing = dao.getSiteControl(clean)
-        dao.upsertSiteControl(
-            SiteControlEntity(
-                host = clean,
-                adBlockEnabled = existing?.adBlockEnabled ?: true,
-                darkModeOverride = overrideMode,
-                allowInsecureContent = existing?.allowInsecureContent ?: false,
-                updatedAt = System.currentTimeMillis()
-            )
-        )
+    suspend fun setSiteDarkModeOverride(host: String, overrideMode: String) {
+        updateSiteControl(host) { cur ->
+            (cur ?: SiteControlEntity(host)).copy(darkModeOverride = overrideMode)
+        }
     }
 
-    suspend fun setSiteAllowInsecureContent(host: String, allow: Boolean) = withContext(Dispatchers.IO) {
-        val clean = host.lowercase()
-        val existing = dao.getSiteControl(clean)
-        dao.upsertSiteControl(
-            SiteControlEntity(
-                host = clean,
-                adBlockEnabled = existing?.adBlockEnabled ?: true,
-                darkModeOverride = existing?.darkModeOverride ?: "AUTO",
-                allowInsecureContent = allow,
-                updatedAt = System.currentTimeMillis()
-            )
-        )
+    suspend fun setSiteAllowInsecureContent(host: String, allow: Boolean) {
+        updateSiteControl(host) { cur ->
+            (cur ?: SiteControlEntity(host)).copy(allowInsecureContent = allow)
+        }
+    }
+
+    suspend fun setSiteDesktopModeOverride(host: String, mode: String) {
+        updateSiteControl(host) { cur ->
+            (cur ?: SiteControlEntity(host)).copy(desktopModeOverride = mode)
+        }
+    }
+
+    suspend fun setSiteJavaScriptOverride(host: String, mode: String) {
+        updateSiteControl(host) { cur ->
+            (cur ?: SiteControlEntity(host)).copy(javaScriptOverride = mode)
+        }
+    }
+
+    suspend fun setSiteLoadImagesOverride(host: String, mode: String) {
+        updateSiteControl(host) { cur ->
+            (cur ?: SiteControlEntity(host)).copy(loadImagesOverride = mode)
+        }
     }
 
     suspend fun getSitePermission(host: String, permission: String): SitePermissionEntity? =
@@ -336,7 +473,31 @@ class BrowserRepository(context: Context) {
         history = history
     )
 
+    suspend fun saveLocalWallpaperFromUri(uri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dest = File(appContext.filesDir, "custom_wallpaper.jpg")
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return@withContext null
+            LOCAL_WALLPAPER_URI
+        }.getOrNull()
+    }
+
+    suspend fun clearLocalWallpaper() = withContext(Dispatchers.IO) {
+        runCatching { File(appContext.filesDir, "custom_wallpaper.jpg").delete() }
+    }
+
     suspend fun loadBitmapFromUrl(imageUrl: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (imageUrl == LOCAL_WALLPAPER_URI) {
+            val localFile = File(appContext.filesDir, "custom_wallpaper.jpg")
+            if (!localFile.exists()) return@withContext null
+            return@withContext runCatching {
+                val options = BitmapFactory.Options().apply { inSampleSize = 2 }
+                BitmapFactory.decodeFile(localFile.absolutePath, options)?.asImageBitmap()
+            }.getOrNull()
+        }
         if (!imageUrl.startsWith("https://") && !imageUrl.startsWith("http://")) return@withContext null
         try {
             val conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
@@ -357,5 +518,18 @@ class BrowserRepository(context: Context) {
         } catch (_: Exception) {
             null
         }
+    }
+
+    suspend fun restoreBackupBundle(bundle: SettingsBackupBundle) {
+        settingsStore.updateSettings(bundle.settings)
+        bundle.folders.forEach { saveFolder(it) }
+        saveBookmarks(bundle.bookmarks)
+        saveShortcuts(bundle.shortcuts)
+        saveReadLaterAll(bundle.readLater)
+        saveUserscripts(bundle.userscripts)
+    }
+
+    companion object {
+        const val LOCAL_WALLPAPER_URI = "local://custom_wallpaper"
     }
 }

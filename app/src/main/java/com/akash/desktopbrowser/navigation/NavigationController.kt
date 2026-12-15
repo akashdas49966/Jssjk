@@ -20,6 +20,10 @@ object NavigationController {
         if (trimmed.equals(BrowserConstants.HOME_URL, ignoreCase = true)) {
             return BrowserConstants.HOME_URL
         }
+        com.akash.desktopbrowser.model.SearchShortcut.matchKeyword(trimmed)?.let { (shortcut, query) ->
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            return shortcut.urlTemplate.replace("%s", encoded)
+        }
         if (trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("https://", ignoreCase = true)
         ) {

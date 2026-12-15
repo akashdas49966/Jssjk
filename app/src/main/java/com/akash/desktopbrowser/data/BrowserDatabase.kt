@@ -74,6 +74,9 @@ data class SiteControlEntity(
     val adBlockEnabled: Boolean = true,
     val darkModeOverride: String = "AUTO", // AUTO, DARK, LIGHT
     val allowInsecureContent: Boolean = false,
+    val desktopModeOverride: String = "AUTO", // AUTO, DESKTOP, MOBILE
+    val javaScriptOverride: String = "AUTO", // AUTO, ALLOW, BLOCK
+    val loadImagesOverride: String = "AUTO", // AUTO, ALLOW, BLOCK
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -93,6 +96,29 @@ data class FilterListEntity(
     val enabled: Boolean = true,
     val ruleCount: Int = 0,
     val lastUpdatedMs: Long = 0L
+)
+
+@Entity(tableName = "read_later")
+data class ReadLaterEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val url: String,
+    val isRead: Boolean = false,
+    val savedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "userscripts")
+data class UserscriptEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val version: String = "1.0",
+    val description: String = "",
+    val matchPatterns: String = "*://*/*",
+    val excludePatterns: String = "",
+    val runAt: String = "document-end",
+    val source: String,
+    val enabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Dao
@@ -184,7 +210,7 @@ interface BrowserDao {
     @Query("DELETE FROM tab_sessions")
     suspend fun clearSavedTabs()
 
-    // --- Per-site Controls (Ad block allowlist + Dark/Light site override) ---
+    // --- Per-site Controls ---
     @Query("SELECT * FROM site_controls")
     fun observeSiteControls(): Flow<List<SiteControlEntity>>
 
@@ -200,7 +226,7 @@ interface BrowserDao {
     @Query("DELETE FROM site_controls WHERE host = :host")
     suspend fun deleteSiteControl(host: String)
 
-    // --- Per-site Runtime Permissions (Camera, Microphone, Location, Notifications) ---
+    // --- Per-site Runtime Permissions ---
     @Query("SELECT * FROM site_permissions ORDER BY updatedAt DESC")
     fun observeSitePermissions(): Flow<List<SitePermissionEntity>>
 
@@ -237,6 +263,32 @@ interface BrowserDao {
 
     @Query("DELETE FROM filter_lists WHERE id = :id")
     suspend fun deleteFilterList(id: String)
+
+    // --- Read Later ---
+    @Query("SELECT * FROM read_later ORDER BY isRead ASC, savedAt DESC")
+    fun observeReadLater(): Flow<List<ReadLaterEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReadLater(item: ReadLaterEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReadLaterAll(items: List<ReadLaterEntity>)
+
+    @Query("DELETE FROM read_later WHERE id = :id")
+    suspend fun deleteReadLater(id: String)
+
+    // --- Lightweight Userscripts ---
+    @Query("SELECT * FROM userscripts ORDER BY createdAt DESC")
+    fun observeUserscripts(): Flow<List<UserscriptEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertUserscript(script: UserscriptEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertUserscripts(scripts: List<UserscriptEntity>)
+
+    @Query("DELETE FROM userscripts WHERE id = :id")
+    suspend fun deleteUserscript(id: String)
 }
 
 @Database(
@@ -249,9 +301,11 @@ interface BrowserDao {
         TabSessionEntity::class,
         SiteControlEntity::class,
         SitePermissionEntity::class,
-        FilterListEntity::class
+        FilterListEntity::class,
+        ReadLaterEntity::class,
+        UserscriptEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -271,43 +325,6 @@ abstract class BrowserDatabase : RoomDatabase() {
                         `darkModeOverride` TEXT NOT NULL DEFAULT 'AUTO',
                         `updatedAt` INTEGER NOT NULL DEFAULT 0,
                         PRIMARY KEY(`host`)
-                    )
-                    """.trimIndent()
-                )
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS `userscripts` (
-                        `id` TEXT NOT NULL,
-                        `name` TEXT NOT NULL,
-                        `namespace` TEXT NOT NULL DEFAULT '',
-                        `version` TEXT NOT NULL DEFAULT '1.0',
-                        `description` TEXT NOT NULL DEFAULT '',
-                        `source` TEXT NOT NULL,
-                        `enabled` INTEGER NOT NULL DEFAULT 1,
-                        `matches` TEXT NOT NULL,
-                        `excludes` TEXT NOT NULL DEFAULT '',
-                        `runAt` TEXT NOT NULL DEFAULT 'document-end',
-                        `grants` TEXT NOT NULL DEFAULT '',
-                        `requires` TEXT NOT NULL DEFAULT '',
-                        `updateUrl` TEXT NOT NULL DEFAULT '',
-                        `installedAt` INTEGER NOT NULL DEFAULT 0,
-                        PRIMARY KEY(`id`)
-                    )
-                    """.trimIndent()
-                )
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS `installed_addons` (
-                        `id` TEXT NOT NULL,
-                        `slug` TEXT NOT NULL,
-                        `name` TEXT NOT NULL,
-                        `summary` TEXT NOT NULL,
-                        `version` TEXT NOT NULL,
-                        `permissionsText` TEXT NOT NULL,
-                        `homepageUrl` TEXT NOT NULL,
-                        `enabled` INTEGER NOT NULL DEFAULT 1,
-                        `installedAt` INTEGER NOT NULL DEFAULT 0,
-                        PRIMARY KEY(`id`)
                     )
                     """.trimIndent()
                 )
@@ -333,9 +350,6 @@ abstract class BrowserDatabase : RoomDatabase() {
                     "ALTER TABLE `site_controls` ADD COLUMN `allowInsecureContent` INTEGER NOT NULL DEFAULT 0"
                 )
                 db.execSQL(
-                    "ALTER TABLE `userscripts` ADD COLUMN `connects` TEXT NOT NULL DEFAULT ''"
-                )
-                db.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS `site_permissions` (
                         `host` TEXT NOT NULL,
@@ -356,6 +370,49 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `site_controls` ADD COLUMN `desktopModeOverride` TEXT NOT NULL DEFAULT 'AUTO'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `site_controls` ADD COLUMN `javaScriptOverride` TEXT NOT NULL DEFAULT 'AUTO'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `site_controls` ADD COLUMN `loadImagesOverride` TEXT NOT NULL DEFAULT 'AUTO'"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `read_later` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `isRead` INTEGER NOT NULL DEFAULT 0,
+                        `savedAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `userscripts` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `version` TEXT NOT NULL DEFAULT '1.0',
+                        `description` TEXT NOT NULL DEFAULT '',
+                        `matchPatterns` TEXT NOT NULL DEFAULT '*://*/*',
+                        `excludePatterns` TEXT NOT NULL DEFAULT '',
+                        `runAt` TEXT NOT NULL DEFAULT 'document-end',
+                        `source` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL DEFAULT 1,
+                        `createdAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): BrowserDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -363,7 +420,7 @@ abstract class BrowserDatabase : RoomDatabase() {
                     BrowserDatabase::class.java,
                     "akash_desktop_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

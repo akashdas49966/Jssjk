@@ -6,6 +6,8 @@ import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
@@ -16,6 +18,8 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.speech.RecognizerIntent
 import android.util.Rational
 import android.view.ActionMode
@@ -28,6 +32,7 @@ import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
@@ -113,6 +118,77 @@ class MainActivity : FragmentActivity() {
         pendingRuntimePermissionResult = null
     }
 
+    private val pickWallpaperLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.applyLocalWallpaperUri(uri)
+        }
+    }
+
+    private val importBookmarksLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val content = readTextSafely(uri, maxBytes = 4 * 1024 * 1024)
+            if (content != null) {
+                viewModel.importBookmarksFromText(content)
+            } else {
+                viewModel.showToastMessage("Could not read selected bookmarks file")
+            }
+        }
+    }
+
+    private val exportBookmarksLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        if (uri != null) {
+            val html = viewModel.exportBookmarksHtml()
+            val ok = writeTextSafely(uri, html)
+            viewModel.showToastMessage(
+                if (ok) "Bookmarks exported successfully" else "Failed to export bookmarks"
+            )
+        }
+    }
+
+    private val backupSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val json = viewModel.exportSettingsBackupJson()
+            val ok = writeTextSafely(uri, json)
+            viewModel.showToastMessage(
+                if (ok) "Browser backup exported" else "Failed to export backup"
+            )
+        }
+    }
+
+    private val restoreSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val json = readTextSafely(uri, maxBytes = 6 * 1024 * 1024)
+            if (json != null) {
+                viewModel.restoreSettingsFromJson(json)
+            } else {
+                viewModel.showToastMessage("Could not read backup file")
+            }
+        }
+    }
+
+    private val importUserscriptLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val script = readTextSafely(uri, maxBytes = SecurityUtils.MAX_USERSCRIPT_BYTES)
+            if (script != null) {
+                viewModel.saveUserscript(existingId = null, rawSource = script, enabled = true)
+            } else {
+                viewModel.showToastMessage("UserScript file is unreadable or exceeds 2 MB limit")
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyEdgeToEdgeTheme(dark = false)
@@ -189,7 +265,35 @@ class MainActivity : FragmentActivity() {
                     viewModel.performClearOnExitIfEnabled()
                     finishAndRemoveTask()
                 },
-                onEffectiveThemeChanged = { dark -> applyEdgeToEdgeTheme(dark) }
+                onEffectiveThemeChanged = { dark -> applyEdgeToEdgeTheme(dark) },
+                onSharePage = { title, url -> sharePage(title, url) },
+                onCopyLink = { text -> copyToClipboard(text) },
+                onPrintPage = { tabId, title -> printWebPage(tabId, title) },
+                onOpenExternalApp = { url -> openWithExternalApp(url) },
+                onPickWallpaperImage = {
+                    runCatching {
+                        pickWallpaperLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }.onFailure {
+                        viewModel.showToastMessage("Photo picker unavailable on this device")
+                    }
+                },
+                onImportBookmarks = {
+                    importBookmarksLauncher.launch(arrayOf("text/html", "application/json", "text/plain"))
+                },
+                onExportBookmarks = {
+                    exportBookmarksLauncher.launch("akash_bookmarks.html")
+                },
+                onBackupSettings = {
+                    backupSettingsLauncher.launch("akash_browser_backup.json")
+                },
+                onRestoreSettings = {
+                    restoreSettingsLauncher.launch(arrayOf("application/json", "text/plain"))
+                },
+                onImportUserscript = {
+                    importUserscriptLauncher.launch(arrayOf("application/javascript", "text/javascript", "text/plain"))
+                }
             )
         }
 
@@ -479,6 +583,89 @@ class MainActivity : FragmentActivity() {
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
+
+    private fun copyToClipboard(text: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("Akash Browser", text))
+    }
+
+    private fun sharePage(title: String, url: String) {
+        val cleanUrl = url.trim()
+        if (!SecurityUtils.isHttpOrHttpsUrl(cleanUrl)) {
+            viewModel.showToastMessage("Only HTTP/HTTPS pages can be shared")
+            return
+        }
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, if (title.isNotBlank() && title != cleanUrl) "$title\n$cleanUrl" else cleanUrl)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(shareIntent, "Share webpage"))
+        }.onFailure {
+            viewModel.showToastMessage("No share target available")
+        }
+    }
+
+    private fun printWebPage(tabId: String, title: String) {
+        val webView = viewModel.webViewPool.findWebView(tabId)
+        if (webView == null) {
+            viewModel.showToastMessage("Webpage view is not ready to print")
+            return
+        }
+        val printManager = getSystemService(Context.PRINT_SERVICE) as? PrintManager
+        if (printManager == null) {
+            viewModel.showToastMessage("Android Print service is unavailable")
+            return
+        }
+        val jobName = "${getString(R.string.app_name)} - ${title.take(40)}"
+        val adapter = webView.createPrintDocumentAdapter(jobName)
+        runCatching {
+            printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+        }.onFailure {
+            viewModel.showToastMessage("Unable to open print dialog")
+        }
+    }
+
+    private fun openWithExternalApp(url: String) {
+        val cleanUrl = url.trim()
+        if (!SecurityUtils.isHttpOrHttpsUrl(cleanUrl)) {
+            viewModel.showToastMessage("Only HTTP/HTTPS URLs can be opened externally")
+            return
+        }
+        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(viewIntent, "Open with external app"))
+        }.onFailure {
+            viewModel.showToastMessage("No external app found for this link")
+        }
+    }
+
+    private fun readTextSafely(uri: Uri, maxBytes: Int): String? = runCatching {
+        contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(8192)
+            val out = java.io.ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) return null
+                out.write(buf, 0, read)
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }.getOrNull()
+
+    private fun writeTextSafely(uri: Uri, content: String): Boolean = runCatching {
+        contentResolver.openOutputStream(uri)?.use { output ->
+            output.write(content.toByteArray(Charsets.UTF_8))
+            output.flush()
+            true
+        } ?: false
+    }.getOrDefault(false)
 
     companion object {
         private const val MENU_ID_SEARCH_WITH_ENGINE = 0x51A01

@@ -38,15 +38,20 @@ import androidx.webkit.WebViewFeature
 import androidx.webkit.WebViewRenderProcess
 import androidx.webkit.WebViewRenderProcessClient
 import com.akash.desktopbrowser.adblock.AdBlockManager
+import com.akash.desktopbrowser.data.UserscriptParser
 import com.akash.desktopbrowser.manager.IncognitoManager
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.BrowserTab
+import com.akash.desktopbrowser.model.LinkContextTarget
 import com.akash.desktopbrowser.model.NetworkErrorKind
+import com.akash.desktopbrowser.model.UserscriptItem
 import com.akash.desktopbrowser.model.WebsiteDarkMode
 import com.akash.desktopbrowser.security.SecurityUtils
 import com.akash.desktopbrowser.security.UrlNavigationPolicy
 import com.example.BuildConfig
+import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -92,6 +97,8 @@ interface WebEngineCallbacks {
     ): Boolean
     fun onEnterVideoFullscreen(view: View, callback: WebChromeClient.CustomViewCallback)
     fun onExitVideoFullscreen()
+    fun onFindResults(tabId: String, activeMatchOrdinal: Int, numberOfMatches: Int, isDoneCounting: Boolean)
+    fun onLinkLongPressed(tabId: String, target: LinkContextTarget)
 }
 
 class BrowserWebViewPool(
@@ -120,8 +127,13 @@ class BrowserWebViewPool(
     private val pendingSslHandlers = ConcurrentHashMap<String, Pair<SslErrorHandler, String>>()
     private val pendingSafeBrowsingCallbacks = ConcurrentHashMap<String, SafeBrowsingResponseCompat>()
 
+    private val savedPagesDir: File by lazy {
+        File(context.filesDir, "saved_pages").apply { if (!exists()) mkdirs() }
+    }
+
     private val assetLoader: WebViewAssetLoader = WebViewAssetLoader.Builder()
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+        .addPathHandler("/saved/", WebViewAssetLoader.InternalStoragePathHandler(context, savedPagesDir))
         .build()
 
     private val cachedMobileUserAgent: String by lazy {
@@ -140,6 +152,18 @@ class BrowserWebViewPool(
 
     @Volatile
     private var siteInsecureContentAllowed: Map<String, Boolean> = emptyMap()
+
+    @Volatile
+    private var siteJsOverrides: Map<String, String> = emptyMap()
+
+    @Volatile
+    private var siteImageOverrides: Map<String, String> = emptyMap()
+
+    @Volatile
+    private var siteDesktopOverrides: Map<String, String> = emptyMap()
+
+    @Volatile
+    private var activeUserscripts: List<UserscriptItem> = emptyList()
 
     @Volatile
     private var startupWarmedUp = false
@@ -164,12 +188,20 @@ class BrowserWebViewPool(
         settings: BrowserSettings,
         appDarkEffective: Boolean,
         siteDarkMap: Map<String, String>,
-        siteInsecureMap: Map<String, Boolean> = emptyMap()
+        siteInsecureMap: Map<String, Boolean> = emptyMap(),
+        siteJsMap: Map<String, String> = emptyMap(),
+        siteImagesMap: Map<String, String> = emptyMap(),
+        siteDesktopMap: Map<String, String> = emptyMap(),
+        userscripts: List<UserscriptItem> = activeUserscripts
     ) {
         currentSettings = settings
         isAppDarkThemeEffective = appDarkEffective
         siteDarkOverrides = siteDarkMap
         siteInsecureContentAllowed = siteInsecureMap
+        siteJsOverrides = siteJsMap
+        siteImageOverrides = siteImagesMap
+        siteDesktopOverrides = siteDesktopMap
+        activeUserscripts = userscripts
         liveViews.forEach { (tabId, webView) ->
             tabMeta[tabId]?.let { tab ->
                 applySettings(webView, tab, settings)
@@ -351,8 +383,27 @@ class BrowserWebViewPool(
             webView.setLayerType(targetLayer, null)
         }
 
+        val currentHost = pageHosts[tab.id].orEmpty().ifBlank { SecurityUtils.extractHost(tab.url) }.lowercase()
+        val effectiveJs = when (siteJsOverrides[currentHost]) {
+            "ALLOW" -> true
+            "BLOCK" -> false
+            else -> settings.javaScriptEnabled
+        }
+        val effectiveLoadImages = when (siteImageOverrides[currentHost]) {
+            "ALLOW" -> true
+            "BLOCK" -> false
+            else -> settings.loadImages
+        }
+        val effectiveDesktop = when (siteDesktopOverrides[currentHost]) {
+            "DESKTOP" -> true
+            "MOBILE" -> false
+            else -> tab.isDesktopMode
+        }
+
         val ws = webView.settings
-        ws.javaScriptEnabled = settings.javaScriptEnabled
+        ws.javaScriptEnabled = effectiveJs
+        ws.loadsImagesAutomatically = effectiveLoadImages
+        ws.blockNetworkImage = !effectiveLoadImages
         ws.domStorageEnabled = !tab.isIncognito || incognitoManager.isMultiProfileSupported
         ws.databaseEnabled = !tab.isIncognito || incognitoManager.isMultiProfileSupported
 
@@ -362,8 +413,8 @@ class BrowserWebViewPool(
         ws.allowFileAccessFromFileURLs = false
         ws.allowUniversalAccessFromFileURLs = false
 
-        ws.useWideViewPort = tab.isDesktopMode
-        ws.loadWithOverviewMode = tab.isDesktopMode
+        ws.useWideViewPort = effectiveDesktop
+        ws.loadWithOverviewMode = effectiveDesktop
         ws.setSupportZoom(true)
         ws.builtInZoomControls = true
         ws.displayZoomControls = false
@@ -373,7 +424,6 @@ class BrowserWebViewPool(
         ws.setSupportMultipleWindows(true)
 
         // Never allow mixed content by default; per-site explicit override enables compatibility mode
-        val currentHost = pageHosts[tab.id].orEmpty()
         val allowMixed = currentHost.isNotEmpty() && siteInsecureContentAllowed[currentHost] == true
         ws.mixedContentMode = if (allowMixed) {
             WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -387,7 +437,7 @@ class BrowserWebViewPool(
             WebSettings.LOAD_DEFAULT
         }
 
-        val targetUa = if (tab.isDesktopMode) BrowserConstants.DESKTOP_USER_AGENT else cachedMobileUserAgent
+        val targetUa = if (effectiveDesktop) BrowserConstants.DESKTOP_USER_AGENT else cachedMobileUserAgent
         if (ws.userAgentString != targetUa) {
             ws.userAgentString = targetUa
         }
@@ -440,6 +490,53 @@ class BrowserWebViewPool(
         webView.setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_UP) {
                 lastUserTouchTimestamps[tab.id] = System.currentTimeMillis()
+            }
+            false
+        }
+
+        webView.setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
+            callbacks.onFindResults(tab.id, activeMatchOrdinal, numberOfMatches, isDoneCounting)
+        }
+
+        webView.setOnLongClickListener { v ->
+            val wv = v as? WebView ?: return@setOnLongClickListener false
+            val hit = wv.hitTestResult
+            when (hit.type) {
+                WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
+                    val linkUrl = hit.extra
+                    if (!linkUrl.isNullOrBlank()) {
+                        callbacks.onLinkLongPressed(
+                            tab.id,
+                            LinkContextTarget(linkUrl = linkUrl, imageUrl = null)
+                        )
+                        return@setOnLongClickListener true
+                    }
+                }
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                    val handler = android.os.Handler(android.os.Looper.getMainLooper()) { msg ->
+                        val href = msg.data.getString("url")
+                        val src = msg.data.getString("src") ?: hit.extra
+                        if (!href.isNullOrBlank() || !src.isNullOrBlank()) {
+                            callbacks.onLinkLongPressed(
+                                tab.id,
+                                LinkContextTarget(linkUrl = href, imageUrl = src)
+                            )
+                        }
+                        true
+                    }
+                    wv.requestFocusNodeHref(handler.obtainMessage())
+                    return@setOnLongClickListener true
+                }
+                WebView.HitTestResult.IMAGE_TYPE -> {
+                    val imgUrl = hit.extra
+                    if (!imgUrl.isNullOrBlank()) {
+                        callbacks.onLinkLongPressed(
+                            tab.id,
+                            LinkContextTarget(linkUrl = null, imageUrl = imgUrl)
+                        )
+                        return@setOnLongClickListener true
+                    }
+                }
             }
             false
         }
@@ -579,6 +676,7 @@ class BrowserWebViewPool(
 
                 injectReferrerPrivacyPolicy(view)
                 injectDarkMediaProtectionCss(view, host)
+                injectMatchingUserscripts(view, url, "document-start")
 
                 callbacks.onRendererResponsiveStateChanged(tab.id, false)
                 callbacks.onPageStarted(tab.id, url)
@@ -621,6 +719,7 @@ class BrowserWebViewPool(
                 }
                 injectReferrerPrivacyPolicy(view)
                 injectDarkMediaProtectionCss(view, host)
+                injectMatchingUserscripts(view, url, "document-end")
 
                 val title = view.title?.takeIf { it.isNotBlank() } ?: url
                 callbacks.onRendererResponsiveStateChanged(tab.id, false)
@@ -1114,6 +1213,160 @@ class BrowserWebViewPool(
         liveViews.values.forEach { wv ->
             if (clearCache) wv.clearCache(true)
             wv.clearFormData()
+        }
+    }
+
+    fun findInPage(tabId: String, query: String) {
+        val wv = liveViews[tabId] ?: return
+        if (query.isBlank()) {
+            wv.clearMatches()
+            callbacks.onFindResults(tabId, 0, 0, true)
+        } else {
+            wv.findAllAsync(query)
+        }
+    }
+
+    fun findNext(tabId: String, forward: Boolean) {
+        liveViews[tabId]?.findNext(forward)
+    }
+
+    fun clearFindMatches(tabId: String) {
+        liveViews[tabId]?.clearMatches()
+    }
+
+    fun extractPageSource(tabId: String, onResult: (String) -> Unit) {
+        val wv = liveViews[tabId]
+        if (wv == null) {
+            onResult("")
+            return
+        }
+        wv.evaluateJavascript(
+            "(function(){ return document.documentElement ? document.documentElement.outerHTML : ''; })()"
+        ) { raw ->
+            val decoded = decodeJsStringResult(raw)
+            onResult(decoded)
+        }
+    }
+
+    fun extractPageMetaInfo(tabId: String, onResult: (charset: String, description: String) -> Unit) {
+        val wv = liveViews[tabId]
+        if (wv == null) {
+            onResult("UTF-8", "")
+            return
+        }
+        val script = """
+            (function() {
+              try {
+                var descEl = document.querySelector('meta[name="description"]');
+                return JSON.stringify({
+                  charset: document.characterSet || 'UTF-8',
+                  desc: descEl ? (descEl.content || '') : ''
+                });
+              } catch (e) {
+                return JSON.stringify({ charset: 'UTF-8', desc: '' });
+              }
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(script) { raw ->
+            val decodedJson = decodeJsStringResult(raw)
+            val parsed = runCatching { JSONObject(decodedJson) }.getOrNull()
+            onResult(
+                parsed?.optString("charset")?.ifBlank { "UTF-8" } ?: "UTF-8",
+                parsed?.optString("desc").orEmpty()
+            )
+        }
+    }
+
+    fun captureOfflineHtmlSnapshot(
+        tabId: String,
+        sourceUrl: String,
+        destFile: File,
+        onComplete: (Boolean) -> Unit
+    ) {
+        val wv = liveViews[tabId]
+        if (wv == null) {
+            onComplete(false)
+            return
+        }
+        val origin = SecurityUtils.extractOrigin(sourceUrl).ifBlank { sourceUrl }
+        val safeBase = origin.replace("\"", "&quot;")
+        val script = """
+            (function() {
+              try {
+                var cssChunks = [];
+                for (var i = 0; i < document.styleSheets.length; i++) {
+                  try {
+                    var rules = document.styleSheets[i].cssRules;
+                    if (rules) {
+                      for (var j = 0; j < rules.length; j++) {
+                        cssChunks.push(rules[j].cssText);
+                      }
+                    }
+                  } catch (e) {}
+                }
+                var clone = document.documentElement.cloneNode(true);
+                var head = clone.querySelector('head') || clone.insertBefore(document.createElement('head'), clone.firstChild);
+                if (!clone.querySelector('base')) {
+                  var base = document.createElement('base');
+                  base.setAttribute('href', "$safeBase");
+                  head.insertBefore(base, head.firstChild);
+                }
+                if (cssChunks.length > 0) {
+                  var st = document.createElement('style');
+                  st.textContent = cssChunks.join('\n');
+                  head.appendChild(st);
+                }
+                return '<!DOCTYPE html>\n' + clone.outerHTML;
+              } catch (err) {
+                return document.documentElement ? ('<!DOCTYPE html>\n' + document.documentElement.outerHTML) : '';
+              }
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(script) { raw ->
+            val html = decodeJsStringResult(raw)
+            if (html.isBlank()) {
+                onComplete(false)
+                return@evaluateJavascript
+            }
+            Executors.newSingleThreadExecutor().execute {
+                val ok = runCatching {
+                    destFile.parentFile?.mkdirs()
+                    destFile.writeText(html, Charsets.UTF_8)
+                    true
+                }.getOrDefault(false)
+                onComplete(ok)
+            }
+        }
+    }
+
+    private fun injectMatchingUserscripts(view: WebView, url: String, runAtPhase: String) {
+        if (!view.settings.javaScriptEnabled) return
+        if (!SecurityUtils.isHttpOrHttpsUrl(url)) return
+        if (SecurityUtils.extractHost(url) == "appassets.androidplatform.net") return
+        activeUserscripts
+            .asSequence()
+            .filter { it.enabled }
+            .filter { script ->
+                val phase = script.runAt.lowercase()
+                if (runAtPhase == "document-start") phase == "document-start"
+                else phase != "document-start"
+            }
+            .filter { script ->
+                val matches = script.matchPatterns.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                val excludes = script.excludePatterns.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                UserscriptParser.matchesUrl(url, matches, excludes)
+            }
+            .forEach { script ->
+                view.evaluateJavascript(UserscriptParser.wrapForInjection(script.source), null)
+            }
+    }
+
+    private fun decodeJsStringResult(raw: String?): String {
+        if (raw.isNullOrBlank() || raw == "null") return ""
+        return runCatching {
+            JSONObject("""{"v":$raw}""").optString("v", "")
+        }.getOrElse {
+            raw.trim().removeSurrounding("\"")
         }
     }
 

@@ -15,6 +15,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -74,6 +76,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -85,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.akash.desktopbrowser.adblock.TabAdBlockStats
+import com.akash.desktopbrowser.model.AddressBarPosition
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.NetworkErrorKind
 import com.akash.desktopbrowser.ui.components.AddShortcutDialog
@@ -103,18 +107,26 @@ import com.akash.desktopbrowser.ui.components.DesktopHomepage
 import com.akash.desktopbrowser.ui.components.DownloadsManagerDialog
 import com.akash.desktopbrowser.ui.components.EditBookmarkDialog
 import com.akash.desktopbrowser.ui.components.ExternalSchemeConfirmDialog
+import com.akash.desktopbrowser.ui.components.FindInPageBar
 import com.akash.desktopbrowser.ui.components.GoogleAppsLauncherDialog
 import com.akash.desktopbrowser.ui.components.HistoryManagerDialog
 import com.akash.desktopbrowser.ui.components.HttpsOnlyWarningPage
 import com.akash.desktopbrowser.ui.components.IncognitoDisclosureDialog
+import com.akash.desktopbrowser.ui.components.LinkContextMenuDialog
+import com.akash.desktopbrowser.ui.components.ReadLaterDialog
 import com.akash.desktopbrowser.ui.components.RiskyDownloadConfirmDialog
 import com.akash.desktopbrowser.ui.components.SafeBrowsingWarningPage
+import com.akash.desktopbrowser.ui.components.SavedPagesDialog
 import com.akash.desktopbrowser.ui.components.SecurityStatusDialog
 import com.akash.desktopbrowser.ui.components.SiteControlsBottomSheet
 import com.akash.desktopbrowser.ui.components.SitePermissionPromptDialog
 import com.akash.desktopbrowser.ui.components.SitePermissionsDialog
 import com.akash.desktopbrowser.ui.components.SslErrorWarningPage
 import com.akash.desktopbrowser.ui.components.TabSearchDialog
+import com.akash.desktopbrowser.ui.components.TranslatePageDialog
+import com.akash.desktopbrowser.ui.components.UserscriptsDialog
+import com.akash.desktopbrowser.ui.components.ViewSourceDialog
+import com.akash.desktopbrowser.ui.components.WebpageInfoDialog
 import com.akash.desktopbrowser.ui.theme.AkashDesktopTheme
 import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
@@ -133,7 +145,17 @@ fun BrowserScreen(
     onEnterPipMode: () -> Unit,
     onSetImmersiveFullscreen: (Boolean) -> Unit,
     onExitApp: () -> Unit,
-    onEffectiveThemeChanged: (Boolean) -> Unit
+    onEffectiveThemeChanged: (Boolean) -> Unit,
+    onSharePage: (title: String, url: String) -> Unit = { _, _ -> },
+    onCopyLink: (String) -> Unit = {},
+    onPrintPage: (tabId: String, title: String) -> Unit = { _, _ -> },
+    onOpenExternalApp: (String) -> Unit = {},
+    onPickWallpaperImage: () -> Unit = {},
+    onImportBookmarks: () -> Unit = {},
+    onExportBookmarks: () -> Unit = {},
+    onBackupSettings: () -> Unit = {},
+    onRestoreSettings: () -> Unit = {},
+    onImportUserscript: () -> Unit = {}
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
@@ -144,6 +166,10 @@ fun BrowserScreen(
     val history by viewModel.history.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val shortcuts by viewModel.shortcuts.collectAsStateWithLifecycle()
+    val readLaterItems by viewModel.readLaterItems.collectAsStateWithLifecycle()
+    val userscripts by viewModel.userscripts.collectAsStateWithLifecycle()
+    val savedWebPages by viewModel.savedWebPages.collectAsStateWithLifecycle()
+    val recentlyClosedTabs by viewModel.recentlyClosedTabs.collectAsStateWithLifecycle()
     val favicons by viewModel.favicons.collectAsStateWithLifecycle()
     val addressInput by viewModel.addressInput.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
@@ -161,6 +187,11 @@ fun BrowserScreen(
     val filterLists by viewModel.filterLists.collectAsStateWithLifecycle()
     val isUpdatingFilters by viewModel.isUpdatingFilters.collectAsStateWithLifecycle()
     val loadedFilterRuleCount by viewModel.loadedFilterRuleCount.collectAsStateWithLifecycle()
+    val findInPageState by viewModel.findInPageState.collectAsStateWithLifecycle()
+    val pageSourceState by viewModel.pageSourceState.collectAsStateWithLifecycle()
+    val webPageInfo by viewModel.webPageInfo.collectAsStateWithLifecycle()
+    val linkLongPressTarget by viewModel.linkLongPressTarget.collectAsStateWithLifecycle()
+    val translatedTabOriginalUrls by viewModel.translatedTabOriginalUrls.collectAsStateWithLifecycle()
 
     val pendingExternalScheme by viewModel.pendingExternalSchemePrompt.collectAsStateWithLifecycle()
     val pendingSitePermission by viewModel.pendingSitePermissionPrompt.collectAsStateWithLifecycle()
@@ -220,11 +251,13 @@ fun BrowserScreen(
 
     BackHandler(
         enabled = windowControls.isFullscreen ||
+            findInPageState.visible ||
             activeModal != BrowserModal.NONE ||
             (activeTab != null && activeTab!!.url != BrowserConstants.HOME_URL)
     ) {
         when {
             windowControls.isFullscreen -> viewModel.exitFullscreen()
+            findInPageState.visible -> viewModel.closeFindInPage()
             activeModal != BrowserModal.NONE -> viewModel.openModal(BrowserModal.NONE)
             else -> viewModel.goBack()
         }
@@ -241,6 +274,9 @@ fun BrowserScreen(
     val siteAdBlockEnabled = currentSiteControl?.adBlockEnabled ?: true
     val siteDarkOverride = currentSiteControl?.darkModeOverride ?: "AUTO"
     val siteAllowInsecureContent = currentSiteControl?.allowInsecureContent ?: false
+    val siteDesktopOverride = currentSiteControl?.desktopModeOverride ?: "AUTO"
+    val siteJsOverride = currentSiteControl?.javaScriptOverride ?: "AUTO"
+    val siteImagesOverride = currentSiteControl?.loadImagesOverride ?: "AUTO"
     val effectiveAdBlockOnSite = settings.adBlockEnabled && siteAdBlockEnabled
     val currentTabStats = activeTab?.id?.let { adBlockTabStats[it] } ?: TabAdBlockStats()
 
@@ -293,6 +329,10 @@ fun BrowserScreen(
                                 viewModel.requestFocusAddressBar()
                                 true
                             }
+                            keyEvent.isCtrlPressed && keyEvent.key == Key.F -> {
+                                viewModel.openFindInPage()
+                                true
+                            }
                             keyEvent.isCtrlPressed && keyEvent.key == Key.D -> {
                                 viewModel.toggleCurrentPageBookmark()
                                 true
@@ -312,6 +352,115 @@ fun BrowserScreen(
                 val widthDp = maxWidth.value.toInt()
                 LaunchedEffect(widthDp, isInPictureInPicture) {
                     viewModel.onSystemWindowMetricsChanged(widthDp, isInPictureInPicture)
+                }
+
+                val isCurrentBookmarked = activeTab?.url?.let { currentUrl ->
+                    bookmarks.any { it.url.equals(currentUrl, ignoreCase = true) }
+                } == true
+                val readLaterUnreadCount = remember(readLaterItems) {
+                    readLaterItems.count { !it.isRead }
+                }
+                val isBottomAddressBar = settings.addressBarPosition == AddressBarPosition.BOTTOM
+
+                @Composable
+                fun RenderBrowserToolbar(isBottomBar: Boolean) {
+                    BrowserToolbar(
+                        activeTab = activeTab,
+                        addressInput = addressInput,
+                        searchEngineName = settings.searchEngine.displayName,
+                        isBookmarked = isCurrentBookmarked,
+                        isCompactChrome = windowControls.shouldUseCompactChrome,
+                        isFullscreen = windowControls.isFullscreen,
+                        themeMode = settings.themeMode,
+                        blockedCount = currentTabStats.blockedCount,
+                        adBlockActiveForSite = effectiveAdBlockOnSite,
+                        suggestions = suggestions,
+                        showSuggestions = showSuggestions,
+                        addressFocusRequester = addressFocusRequester,
+                        settings = settings,
+                        isBottomBar = isBottomBar,
+                        hasRecentlyClosedTab = recentlyClosedTabs.isNotEmpty(),
+                        readLaterUnreadCount = readLaterUnreadCount,
+                        onSwipeNextTab = viewModel::switchToNextTab,
+                        onSwipePrevTab = viewModel::switchToPreviousTab,
+                        onBack = { viewModel.goBack() },
+                        onForward = { viewModel.goForward() },
+                        onRefreshOrStop = { viewModel.refreshOrStop() },
+                        onHome = { viewModel.goHome() },
+                        onAddressChange = viewModel::onAddressInputChanged,
+                        onAddressSubmit = viewModel::navigateFromAddressBar,
+                        onSuggestionSelected = { suggestion ->
+                            val target = suggestion.url ?: suggestion.text
+                            viewModel.navigateFromAddressBar(target)
+                        },
+                        onDismissSuggestions = viewModel::dismissSuggestions,
+                        onToggleBookmark = viewModel::toggleCurrentPageBookmark,
+                        onToggleDesktopMode = viewModel::toggleDesktopMode,
+                        onZoomIn = { viewModel.adjustZoom(+10) },
+                        onZoomOut = { viewModel.adjustZoom(-10) },
+                        onNewTab = { viewModel.openNewTab(isIncognito = isIncognitoActive) },
+                        onOpenIncognitoTab = { viewModel.openNewTab(isIncognito = true) },
+                        onReopenClosedTab = { viewModel.reopenClosedTab() },
+                        onOpenTabSwitcher = { viewModel.openModal(BrowserModal.TAB_SEARCH) },
+                        onOpenSiteControls = { viewModel.openModal(BrowserModal.SITE_CONTROLS) },
+                        onOpenBookmarks = { viewModel.openModal(BrowserModal.BOOKMARKS) },
+                        onOpenReadLater = { viewModel.openModal(BrowserModal.READ_LATER) },
+                        onAddToReadLater = viewModel::addCurrentPageToReadLater,
+                        onOpenHistory = { viewModel.openModal(BrowserModal.HISTORY) },
+                        onOpenDownloads = { viewModel.openModal(BrowserModal.DOWNLOADS) },
+                        onOpenSavedPages = {
+                            viewModel.refreshSavedPagesList()
+                            viewModel.openModal(BrowserModal.SAVED_PAGES)
+                        },
+                        onSavePageOffline = viewModel::saveCurrentPageOffline,
+                        onOpenFindInPage = viewModel::openFindInPage,
+                        onOpenTranslatePage = { viewModel.openModal(BrowserModal.TRANSLATE_PAGE) },
+                        onFontSizeSmaller = { viewModel.adjustFontSize(-2) },
+                        onFontSizeLarger = { viewModel.adjustFontSize(+2) },
+                        onToggleLoadImages = viewModel::toggleLoadImages,
+                        onViewPageSource = viewModel::openViewPageSource,
+                        onOpenWebpageInfo = viewModel::openWebpageInfo,
+                        onOpenUserscripts = { viewModel.openModal(BrowserModal.USERSCRIPTS) },
+                        onSharePage = {
+                            val tab = activeTab
+                            if (tab != null && tab.url != BrowserConstants.HOME_URL) {
+                                onSharePage(tab.title.ifBlank { tab.url }, tab.url)
+                            } else {
+                                viewModel.showToastMessage("Open a webpage to share")
+                            }
+                        },
+                        onCopyLink = {
+                            val url = activeTab?.url.orEmpty()
+                            if (url.isNotBlank() && url != BrowserConstants.HOME_URL) {
+                                onCopyLink(url)
+                                viewModel.showToastMessage("Link copied to clipboard")
+                            } else {
+                                viewModel.showToastMessage("Open a webpage to copy its link")
+                            }
+                        },
+                        onPrintPage = {
+                            val tab = activeTab
+                            if (tab != null && tab.url != BrowserConstants.HOME_URL) {
+                                onPrintPage(tab.id, tab.title.ifBlank { tab.url })
+                            } else {
+                                viewModel.showToastMessage("Open a webpage to print")
+                            }
+                        },
+                        onOpenExternalApp = {
+                            val url = activeTab?.url.orEmpty()
+                            if (url.isNotBlank() && url != BrowserConstants.HOME_URL) {
+                                onOpenExternalApp(url)
+                            } else {
+                                viewModel.showToastMessage("Open a webpage first")
+                            }
+                        },
+                        onClearCache = { viewModel.clearWebCacheAndCookies(clearCookies = false, clearCache = true, clearSiteData = false) },
+                        onFullscreenToggle = viewModel::toggleFullscreen,
+                        onEnterPipMode = onEnterPipMode,
+                        onCycleTheme = viewModel::cycleThemeMode,
+                        onOpenSettings = { viewModel.openModal(BrowserModal.SETTINGS) },
+                        onSecurityBadgeClick = viewModel::openWebpageInfo
+                    )
                 }
 
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -335,50 +484,9 @@ fun BrowserScreen(
                             onCloseWindow = { viewModel.openModal(BrowserModal.CLOSE_CONFIRM) }
                         )
 
-                        val isCurrentBookmarked = activeTab?.url?.let { currentUrl ->
-                            bookmarks.any { it.url.equals(currentUrl, ignoreCase = true) }
-                        } == true
-
-                        BrowserToolbar(
-                            activeTab = activeTab,
-                            addressInput = addressInput,
-                            searchEngineName = settings.searchEngine.displayName,
-                            isBookmarked = isCurrentBookmarked,
-                            isCompactChrome = windowControls.shouldUseCompactChrome,
-                            isFullscreen = windowControls.isFullscreen,
-                            themeMode = settings.themeMode,
-                            blockedCount = currentTabStats.blockedCount,
-                            adBlockActiveForSite = effectiveAdBlockOnSite,
-                            suggestions = suggestions,
-                            showSuggestions = showSuggestions,
-                            addressFocusRequester = addressFocusRequester,
-                            onBack = { viewModel.goBack() },
-                            onForward = { viewModel.goForward() },
-                            onRefreshOrStop = { viewModel.refreshOrStop() },
-                            onHome = { viewModel.goHome() },
-                            onAddressChange = viewModel::onAddressInputChanged,
-                            onAddressSubmit = viewModel::navigateFromAddressBar,
-                            onSuggestionSelected = { suggestion ->
-                                val target = suggestion.url ?: suggestion.text
-                                viewModel.navigateFromAddressBar(target)
-                            },
-                            onDismissSuggestions = viewModel::dismissSuggestions,
-                            onToggleBookmark = viewModel::toggleCurrentPageBookmark,
-                            onToggleDesktopMode = viewModel::toggleDesktopMode,
-                            onZoomIn = { viewModel.adjustZoom(+10) },
-                            onZoomOut = { viewModel.adjustZoom(-10) },
-                            onNewTab = { viewModel.openNewTab(isIncognito = isIncognitoActive) },
-                            onOpenIncognitoTab = { viewModel.openNewTab(isIncognito = true) },
-                            onOpenSiteControls = { viewModel.openModal(BrowserModal.SITE_CONTROLS) },
-                            onOpenBookmarks = { viewModel.openModal(BrowserModal.BOOKMARKS) },
-                            onOpenHistory = { viewModel.openModal(BrowserModal.HISTORY) },
-                            onOpenDownloads = { viewModel.openModal(BrowserModal.DOWNLOADS) },
-                            onFullscreenToggle = viewModel::toggleFullscreen,
-                            onEnterPipMode = onEnterPipMode,
-                            onCycleTheme = viewModel::cycleThemeMode,
-                            onOpenSettings = { viewModel.openModal(BrowserModal.SETTINGS) },
-                            onSecurityBadgeClick = { viewModel.openModal(BrowserModal.SECURITY_INFO) }
-                        )
+                        if (!isBottomAddressBar) {
+                            RenderBrowserToolbar(isBottomBar = false)
+                        }
 
                         if (!windowControls.shouldUseCompactChrome &&
                             settings.showBookmarkBar &&
@@ -548,6 +656,89 @@ fun BrowserScreen(
                             }
                         }
 
+                        // Edge Swipe Back / Forward & Top Pull-to-Refresh Gestures
+                        if (showChrome && !isInPictureInPicture && current != null && current.url != BrowserConstants.HOME_URL) {
+                            if (settings.gestureSwipeNavEnabled) {
+                                var leftDragAccum by remember(current.id) { mutableStateOf(0f) }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .width(20.dp)
+                                        .height(220.dp)
+                                        .pointerInput(current.id, settings.gestureSwipeNavEnabled) {
+                                            detectHorizontalDragGestures(
+                                                onDragStart = { leftDragAccum = 0f },
+                                                onHorizontalDrag = { _, dragAmount -> leftDragAccum += dragAmount },
+                                                onDragEnd = {
+                                                    if (leftDragAccum > 68f) {
+                                                        viewModel.goBack()
+                                                    }
+                                                    leftDragAccum = 0f
+                                                }
+                                            )
+                                        }
+                                )
+                                var rightDragAccum by remember(current.id) { mutableStateOf(0f) }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(20.dp)
+                                        .height(220.dp)
+                                        .pointerInput(current.id, settings.gestureSwipeNavEnabled) {
+                                            detectHorizontalDragGestures(
+                                                onDragStart = { rightDragAccum = 0f },
+                                                onHorizontalDrag = { _, dragAmount -> rightDragAccum += dragAmount },
+                                                onDragEnd = {
+                                                    if (rightDragAccum < -68f) {
+                                                        viewModel.goForward()
+                                                    }
+                                                    rightDragAccum = 0f
+                                                }
+                                            )
+                                        }
+                                )
+                            }
+                            if (settings.gesturePullToRefreshEnabled) {
+                                var pullDownAccum by remember(current.id) { mutableStateOf(0f) }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .fillMaxWidth()
+                                        .height(16.dp)
+                                        .pointerInput(current.id, settings.gesturePullToRefreshEnabled) {
+                                            detectVerticalDragGestures(
+                                                onDragStart = { pullDownAccum = 0f },
+                                                onVerticalDrag = { _, dragAmount -> pullDownAccum += dragAmount },
+                                                onDragEnd = {
+                                                    if (pullDownAccum > 80f) {
+                                                        viewModel.refreshOrStop()
+                                                    }
+                                                    pullDownAccum = 0f
+                                                }
+                                            )
+                                        }
+                                )
+                            }
+                        }
+
+                        // Find in Page Bar
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = findInPageState.visible && !isInPictureInPicture,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                            modifier = Modifier
+                                .align(if (isBottomAddressBar) Alignment.BottomCenter else Alignment.TopCenter)
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            FindInPageBar(
+                                state = findInPageState,
+                                onQueryChange = viewModel::updateFindQuery,
+                                onPrevious = viewModel::findPreviousMatch,
+                                onNext = viewModel::findNextMatch,
+                                onClose = viewModel::closeFindInPage
+                            )
+                        }
+
                         // Fullscreen floating reveal zone + auto-hiding Exit Full Screen pill
                         if (windowControls.isFullscreen && !isInPictureInPicture) {
                             Box(
@@ -603,6 +794,10 @@ fun BrowserScreen(
                         }
                     }
 
+                    if (showChrome && isBottomAddressBar) {
+                        RenderBrowserToolbar(isBottomBar = true)
+                    }
+
                     if (showChrome && windowControls.shouldUseCompactChrome) {
                         val bottomTab = activeTab
                         val canGoBack = bottomTab?.canGoBack == true ||
@@ -634,6 +829,12 @@ fun BrowserScreen(
                             onClearSiteData = viewModel::clearWebCacheAndCookies,
                             onOpenClearBrowsingData = { viewModel.openModal(BrowserModal.CLEAR_BROWSING_DATA) },
                             onOpenSitePermissions = { viewModel.openModal(BrowserModal.SITE_PERMISSIONS) },
+                            onOpenUserscripts = { viewModel.openModal(BrowserModal.USERSCRIPTS) },
+                            onOpenCustomizeHomepage = { viewModel.openModal(BrowserModal.CUSTOMIZE_HOMEPAGE) },
+                            onImportBookmarks = onImportBookmarks,
+                            onExportBookmarks = onExportBookmarks,
+                            onBackupSettings = onBackupSettings,
+                            onRestoreSettings = onRestoreSettings,
                             onTrimMemory = viewModel::onTrimMemory,
                             onDismiss = { viewModel.openModal(BrowserModal.NONE) }
                         )
@@ -651,6 +852,9 @@ fun BrowserScreen(
                     siteAdBlockEnabled = siteAdBlockEnabled,
                     siteDarkModeOverride = siteDarkOverride,
                     siteAllowInsecureContent = siteAllowInsecureContent,
+                    siteDesktopModeOverride = siteDesktopOverride,
+                    siteJavaScriptOverride = siteJsOverride,
+                    siteLoadImagesOverride = siteImagesOverride,
                     tabStats = currentTabStats,
                     onToggleSiteAdBlock = { enabled ->
                         if (currentHost.isNotBlank()) {
@@ -665,6 +869,21 @@ fun BrowserScreen(
                     onToggleAllowInsecureContent = { allow ->
                         if (currentHost.isNotBlank()) {
                             viewModel.setSiteAllowInsecureContent(currentHost, allow)
+                        }
+                    },
+                    onSelectSiteDesktopOverride = { mode ->
+                        if (currentHost.isNotBlank()) {
+                            viewModel.setSiteDesktopModeOverride(currentHost, mode)
+                        }
+                    },
+                    onSelectSiteJsOverride = { mode ->
+                        if (currentHost.isNotBlank()) {
+                            viewModel.setSiteJavaScriptOverride(currentHost, mode)
+                        }
+                    },
+                    onSelectSiteImagesOverride = { mode ->
+                        if (currentHost.isNotBlank()) {
+                            viewModel.setSiteLoadImagesOverride(currentHost, mode)
                         }
                     },
                     onOpenSettings = { viewModel.openModal(BrowserModal.SETTINGS) },
@@ -691,8 +910,10 @@ fun BrowserScreen(
                 BrowserModal.TAB_SEARCH -> TabSearchDialog(
                     tabs = tabs,
                     activeTabId = activeTabId,
+                    recentlyClosedTabs = recentlyClosedTabs,
                     onSelectTab = viewModel::selectTab,
                     onCloseTab = viewModel::closeTab,
+                    onReopenClosedTab = { recordId -> viewModel.reopenClosedTab(recordId) },
                     onNewTab = { viewModel.openNewTab(isIncognito = false) },
                     onNewIncognitoTab = { viewModel.openNewTab(isIncognito = true) },
                     onDismiss = { viewModel.openModal(BrowserModal.NONE) }
@@ -706,6 +927,8 @@ fun BrowserScreen(
                     onDeleteBookmark = viewModel::deleteBookmark,
                     onCreateFolder = viewModel::createBookmarkFolder,
                     onDeleteFolder = viewModel::deleteBookmarkFolder,
+                    onImportBookmarks = onImportBookmarks,
+                    onExportBookmarks = onExportBookmarks,
                     onDismiss = { viewModel.openModal(BrowserModal.NONE) }
                 )
 
@@ -744,6 +967,8 @@ fun BrowserScreen(
                 BrowserModal.CUSTOMIZE_HOMEPAGE -> CustomizeHomepageDialog(
                     settings = settings,
                     onUpdateSettings = viewModel::updateSettings,
+                    onPickWallpaperImage = onPickWallpaperImage,
+                    onClearWallpaper = viewModel::clearLocalWallpaper,
                     onDismiss = { viewModel.openModal(BrowserModal.NONE) }
                 )
 
@@ -776,8 +1001,89 @@ fun BrowserScreen(
                     onDismiss = { viewModel.openModal(BrowserModal.SETTINGS) }
                 )
 
+                BrowserModal.READ_LATER -> ReadLaterDialog(
+                    items = readLaterItems,
+                    canAddCurrentPage = activeTab?.url != null && activeTab?.url != BrowserConstants.HOME_URL,
+                    onAddCurrentPage = viewModel::addCurrentPageToReadLater,
+                    onOpenUrl = viewModel::navigateToUrl,
+                    onToggleRead = viewModel::toggleReadLaterDone,
+                    onDelete = viewModel::deleteReadLater,
+                    onDismiss = { viewModel.openModal(BrowserModal.NONE) }
+                )
+
+                BrowserModal.SAVED_PAGES -> SavedPagesDialog(
+                    items = savedWebPages,
+                    canSaveCurrentPage = activeTab?.url != null && activeTab?.url != BrowserConstants.HOME_URL,
+                    onSaveCurrentPage = viewModel::saveCurrentPageOffline,
+                    onOpenSavedPage = viewModel::openSavedPage,
+                    onDeleteSavedPage = viewModel::deleteSavedPage,
+                    onDismiss = { viewModel.openModal(BrowserModal.NONE) }
+                )
+
+                BrowserModal.USERSCRIPTS -> UserscriptsDialog(
+                    scripts = userscripts,
+                    onSaveScript = viewModel::saveUserscript,
+                    onToggleEnabled = viewModel::toggleUserscriptEnabled,
+                    onDeleteScript = viewModel::deleteUserscript,
+                    onImportScriptFile = onImportUserscript,
+                    onDismiss = { viewModel.openModal(BrowserModal.NONE) }
+                )
+
+                BrowserModal.TRANSLATE_PAGE -> TranslatePageDialog(
+                    currentUrl = activeTab?.url ?: "",
+                    isTranslated = activeTab?.id?.let { translatedTabOriginalUrls.containsKey(it) } == true,
+                    onTranslateLanguage = viewModel::translateCurrentPage,
+                    onRestoreOriginal = viewModel::restoreOriginalUntranslatedPage,
+                    onDismiss = { viewModel.openModal(BrowserModal.NONE) }
+                )
+
+                BrowserModal.WEB_PAGE_INFO -> webPageInfo?.let { info ->
+                    WebpageInfoDialog(
+                        info = info,
+                        onCopyUrl = { url ->
+                            onCopyLink(url)
+                            viewModel.showToastMessage("URL copied to clipboard")
+                        },
+                        onOpenSiteControls = { viewModel.openModal(BrowserModal.SITE_CONTROLS) },
+                        onDismiss = { viewModel.openModal(BrowserModal.NONE) }
+                    )
+                }
+
                 BrowserModal.NONE,
                 BrowserModal.SETTINGS -> Unit
+            }
+
+            pageSourceState?.let { srcState ->
+                ViewSourceDialog(
+                    state = srcState,
+                    onCopySource = { html ->
+                        onCopyLink(html)
+                        viewModel.showToastMessage("HTML source copied to clipboard")
+                    },
+                    onDismiss = viewModel::closeViewPageSource
+                )
+            }
+
+            linkLongPressTarget?.let { target ->
+                LinkContextMenuDialog(
+                    target = target,
+                    onOpenNewTab = { url ->
+                        viewModel.openNewTab(url = url, isIncognito = isIncognitoActive)
+                    },
+                    onOpenBackgroundTab = { url ->
+                        viewModel.openLinkInBackgroundTab(url = url, isIncognito = isIncognitoActive)
+                    },
+                    onOpenIncognitoTab = { url ->
+                        viewModel.openNewTab(url = url, isIncognito = true)
+                    },
+                    onCopyLink = { url ->
+                        onCopyLink(url)
+                        viewModel.showToastMessage("Link copied to clipboard")
+                    },
+                    onShareLink = { url -> onSharePage(url, url) },
+                    onDownloadUrl = viewModel::downloadResourceUrl,
+                    onDismiss = viewModel::dismissLinkContextTarget
+                )
             }
 
             pendingExternalScheme?.let { prompt ->

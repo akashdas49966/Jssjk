@@ -2,6 +2,9 @@ package com.akash.desktopbrowser.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -28,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,6 +43,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -46,15 +53,40 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.akash.desktopbrowser.model.BrowserConstants
+import com.akash.desktopbrowser.model.SearchShortcut
 import com.akash.desktopbrowser.model.SuggestionItem
 import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
 import com.example.R
+
+private class BarPopupPositionProvider(
+    private val showAbove: Boolean,
+    private val gapPx: Int
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize
+    ): IntOffset {
+        val x = anchorBounds.left.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
+        val y = if (showAbove) {
+            (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(0)
+        } else {
+            (anchorBounds.bottom + gapPx).coerceAtMost((windowSize.height - popupContentSize.height).coerceAtLeast(0))
+        }
+        return IntOffset(x, y)
+    }
+}
 
 @Composable
 fun AddressBar(
@@ -69,6 +101,10 @@ fun AddressBar(
     suggestions: List<SuggestionItem>,
     showSuggestions: Boolean,
     focusRequester: FocusRequester,
+    isBottomBar: Boolean = false,
+    gestureSwipeTabSwitchEnabled: Boolean = true,
+    onSwipeNextTab: () -> Unit = {},
+    onSwipePrevTab: () -> Unit = {},
     onInputChange: (String) -> Unit,
     onSubmit: (String) -> Unit,
     onSuggestionSelected: (SuggestionItem) -> Unit,
@@ -81,16 +117,69 @@ fun AddressBar(
 ) {
     val palette = LocalChromePalette.current
     val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
     var isFocused by remember { mutableStateOf(false) }
 
     val isHttps = currentUrl.startsWith("https://", ignoreCase = true)
     val isHome = currentUrl == BrowserConstants.HOME_URL || currentUrl.isBlank()
 
+    val showShortcutHints = isFocused && input.trimStart().startsWith("@")
+    val matchingShortcuts = remember(input) {
+        val prefix = input.trimStart().substringBefore(' ').lowercase()
+        if (prefix.startsWith("@")) {
+            SearchShortcut.entries.filter { it.keyword.startsWith(prefix) }
+        } else {
+            emptyList()
+        }
+    }
+
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+    var triggeredSwipe by remember { mutableStateOf(false) }
+
+    val swipeModifier = if (gestureSwipeTabSwitchEnabled) {
+        Modifier.pointerInput(gestureSwipeTabSwitchEnabled) {
+            detectHorizontalDragGestures(
+                onDragStart = {
+                    dragAccum = 0f
+                    triggeredSwipe = false
+                },
+                onHorizontalDrag = { _, dragAmount ->
+                    if (!triggeredSwipe) {
+                        dragAccum += dragAmount
+                        if (dragAccum > 80f) {
+                            triggeredSwipe = true
+                            onSwipePrevTab()
+                        } else if (dragAccum < -80f) {
+                            triggeredSwipe = true
+                            onSwipeNextTab()
+                        }
+                    }
+                },
+                onDragEnd = {
+                    dragAccum = 0f
+                    triggeredSwipe = false
+                },
+                onDragCancel = {
+                    dragAccum = 0f
+                    triggeredSwipe = false
+                }
+            )
+        }
+    } else {
+        Modifier
+    }
+
+    val popupGapPx = remember(density) { with(density) { 6.dp.roundToPx() } }
+    val popupPositionProvider = remember(isBottomBar, popupGapPx) {
+        BarPopupPositionProvider(showAbove = isBottomBar, gapPx = popupGapPx)
+    }
+
     Box(modifier = modifier) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isCompactChrome) 36.dp else 38.dp),
+                .height(if (isCompactChrome) 36.dp else 38.dp)
+                .then(swipeModifier),
             shape = RoundedCornerShape(19.dp),
             color = palette.addressBarFill,
             border = BorderStroke(
@@ -268,10 +357,12 @@ fun AddressBar(
             }
         }
 
-        if (showSuggestions && suggestions.isNotEmpty()) {
+        val showPopup = (showSuggestions && suggestions.isNotEmpty()) ||
+            (showShortcutHints && matchingShortcuts.isNotEmpty())
+
+        if (showPopup) {
             Popup(
-                alignment = Alignment.TopStart,
-                offset = IntOffset(0, 108),
+                popupPositionProvider = popupPositionProvider,
                 onDismissRequest = onDismissSuggestions,
                 properties = PopupProperties(focusable = false)
             ) {
@@ -285,49 +376,82 @@ fun AddressBar(
                         .padding(horizontal = 6.dp)
                 ) {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                        suggestions.forEachIndexed { idx, item ->
+                        if (matchingShortcuts.isNotEmpty()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clickable {
-                                        focusManager.clearFocus()
-                                        onSuggestionSelected(item)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (item.url != null) AppIcons.Language() else Icons.Default.Search,
-                                    contentDescription = "Suggestion",
-                                    tint = if (item.url != null) palette.accentBlue else palette.secondaryText,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.text,
-                                        color = palette.primaryText,
-                                        fontSize = 13.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (!item.subtitle.isNullOrBlank()) {
+                                matchingShortcuts.forEach { sc ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = palette.accentBlue.copy(alpha = 0.14f),
+                                        modifier = Modifier.clickable {
+                                            onInputChange("${sc.keyword} ")
+                                        }
+                                    ) {
                                         Text(
-                                            text = item.subtitle,
-                                            color = palette.secondaryText,
+                                            text = "${sc.keyword} ${sc.label}",
+                                            color = palette.accentBlue,
                                             fontSize = 11.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                         )
                                     }
                                 }
                             }
-                            if (idx < suggestions.lastIndex) {
-                                HorizontalDivider(
-                                    color = palette.dividerColor.copy(alpha = 0.45f),
-                                    modifier = Modifier.padding(horizontal = 14.dp)
-                                )
+                            if (suggestions.isNotEmpty()) {
+                                HorizontalDivider(color = palette.dividerColor.copy(alpha = 0.45f))
+                            }
+                        }
+
+                        if (showSuggestions) {
+                            suggestions.forEachIndexed { idx, item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable {
+                                            focusManager.clearFocus()
+                                            onSuggestionSelected(item)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (item.url != null) AppIcons.Language() else Icons.Default.Search,
+                                        contentDescription = "Suggestion",
+                                        tint = if (item.url != null) palette.accentBlue else palette.secondaryText,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.text,
+                                            color = palette.primaryText,
+                                            fontSize = 13.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (!item.subtitle.isNullOrBlank()) {
+                                            Text(
+                                                text = item.subtitle,
+                                                color = palette.secondaryText,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                if (idx < suggestions.lastIndex) {
+                                    HorizontalDivider(
+                                        color = palette.dividerColor.copy(alpha = 0.45f),
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+                                }
                             }
                         }
                     }

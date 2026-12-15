@@ -69,3 +69,95 @@ data class SuggestionItem(
     val url: String? = null,
     val subtitle: String? = null
 )
+
+data class ReadLaterItem(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val url: String,
+    val isRead: Boolean = false,
+    val savedAt: Long = System.currentTimeMillis()
+)
+
+data class UserscriptItem(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val version: String = "1.0",
+    val description: String = "",
+    val matchPatterns: String = "*://*/*",
+    val excludePatterns: String = "",
+    val runAt: String = "document-end",
+    val source: String,
+    val enabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class ClosedTabRecord(
+    val id: String = UUID.randomUUID().toString(),
+    val url: String,
+    val title: String,
+    val isDesktopMode: Boolean = true,
+    val zoomPercent: Int = 100,
+    val closedAt: Long = System.currentTimeMillis()
+)
+
+data class LinkContextTarget(
+    val linkUrl: String? = null,
+    val imageUrl: String? = null
+)
+
+data class SavedWebPageItem(
+    val fileName: String,
+    val filePath: String,
+    val title: String,
+    val sizeBytes: Long,
+    val savedAtMs: Long
+)
+
+data class WebPageInfo(
+    val title: String,
+    val url: String,
+    val host: String,
+    val isHttps: Boolean,
+    val sslErrorMessage: String?,
+    val isDesktopMode: Boolean,
+    val charset: String = "UTF-8",
+    val description: String = "",
+    val blockedCount: Int = 0,
+    val adBlockEnabled: Boolean = true,
+    val safeBrowsingEnabled: Boolean = true,
+    val cookiesEnabled: Boolean = true,
+    val javaScriptEnabled: Boolean = true,
+    val imagesEnabled: Boolean = true
+)
+
+data class PageSourceState(
+    val url: String,
+    val title: String,
+    val htmlSource: String
+)
+
+enum class SearchShortcut(
+    val keyword: String,
+    val label: String,
+    val urlTemplate: String
+) {
+    GOOGLE("@g", "Google", "https://www.google.com/search?q=%s"),
+    DUCKDUCKGO("@ddg", "DuckDuckGo", "https://duckduckgo.com/?q=%s"),
+    YOUTUBE("@yt", "YouTube", "https://www.youtube.com/results?search_query=%s"),
+    WIKIPEDIA("@wiki", "Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s"),
+    GITHUB("@gh", "GitHub", "https://github.com/search?q=%s"),
+    BING("@b", "Bing", "https://www.bing.com/search?q=%s");
+
+    companion object {
+        fun matchKeyword(input: String): Pair<SearchShortcut, String>? {
+            val trimmed = input.trim()
+            val spaceIdx = trimmed.indexOf(' ')
+            if (spaceIdx <= 0) return null
+            val prefix = trimmed.substring(0, spaceIdx).lowercase()
+            val query = trimmed.substring(spaceIdx + 1).trim()
+            if (query.isEmpty()) return null
+            val shortcut = entries.firstOrNull { it.keyword == prefix } ?: return null
+            return shortcut to query
+        }
+    }
+}
