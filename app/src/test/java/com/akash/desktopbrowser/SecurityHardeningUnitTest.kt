@@ -2,21 +2,12 @@ package com.akash.desktopbrowser
 
 import com.akash.desktopbrowser.adblock.AdBlockRuleEngine
 import com.akash.desktopbrowser.adblock.RequestResourceType
-import com.akash.desktopbrowser.extension.UserscriptMetadataParser
 import com.akash.desktopbrowser.security.SecurityUtils
 import com.akash.desktopbrowser.security.UrlNavigationPolicy
-import com.akash.desktopbrowser.security.ZipSecurityHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 class SecurityHardeningUnitTest {
 
@@ -123,67 +114,6 @@ class SecurityHardeningUnitTest {
 
         assertTrue(SecurityUtils.isApkFile("app-release.APK"))
         assertFalse(SecurityUtils.isApkFile("notes.txt"))
-
-        assertTrue(SecurityUtils.isMozillaAddonOrigin("https://addons.mozilla.org/api/v5/addons/search/"))
-        assertTrue(SecurityUtils.isMozillaAddonOrigin("https://addons.cdn.mozilla.net/user-media/addons/1.xpi"))
-        assertFalse(SecurityUtils.isMozillaAddonOrigin("http://addons.mozilla.org/"))
-        assertFalse(SecurityUtils.isMozillaAddonOrigin("https://evil-addons.mozilla.org.attacker.com/"))
-    }
-
-    @Test
-    fun `zip security helper blocks traversal, enforces byte caps, and verifies signed xpi archives`() {
-        assertFalse(ZipSecurityHelper.isSafeEntryName("../evil.txt"))
-        assertFalse(ZipSecurityHelper.isSafeEntryName("foo/../../bar.txt"))
-        assertFalse(ZipSecurityHelper.isSafeEntryName("/etc/passwd"))
-        assertFalse(ZipSecurityHelper.isSafeEntryName("C:\\Windows\\System32\\cmd.exe"))
-        assertFalse(ZipSecurityHelper.isSafeEntryName("bad\u0000entry.txt"))
-        assertTrue(ZipSecurityHelper.isSafeEntryName("app/src/main/MainActivity.kt"))
-
-        val baseDir = File("/tmp/zip_test_root")
-        try {
-            ZipSecurityHelper.resolveSafeTargetFile("../escape.txt", baseDir)
-            fail("Expected traversal path to be rejected")
-        } catch (_: IllegalArgumentException) {
-            // Expected
-        }
-
-        val oversizedBytes = buildSingleZipBytes("large.bin", ByteArray(2048) { 0x41 })
-        ZipInputStream(ByteArrayInputStream(oversizedBytes)).use { zis ->
-            val entry = zis.nextEntry!!
-            try {
-                ZipSecurityHelper.readEntryBounded(
-                    zis = zis,
-                    entryName = entry.name,
-                    runningTotalBytes = 0L,
-                    maxEntryBytes = 1024L,
-                    maxTotalBytes = 4096L
-                )
-                fail("Expected SecurityException for oversized entry")
-            } catch (_: SecurityException) {
-                // Expected
-            }
-        }
-
-        val signedXpi = buildZipBytes(
-            mapOf(
-                "manifest.json" to """{"manifest_version":2,"name":"Test"}""".toByteArray(),
-                "META-INF/mozilla.rsa" to byteArrayOf(1, 2, 3),
-                "META-INF/mozilla.sf" to byteArrayOf(4, 5, 6),
-                "META-INF/MANIFEST.MF" to byteArrayOf(7, 8, 9)
-            )
-        )
-        val validInspection = ZipSecurityHelper.inspectSignedXpiArchive(ByteArrayInputStream(signedXpi))
-        assertTrue(validInspection.isValid)
-        assertTrue(validInspection.hasManifestJson)
-        assertTrue(validInspection.hasMozillaSignature)
-
-        val unsignedXpi = buildZipBytes(
-            mapOf("manifest.json" to """{"manifest_version":2,"name":"Unsigned"}""".toByteArray())
-        )
-        val unsignedInspection = ZipSecurityHelper.inspectSignedXpiArchive(ByteArrayInputStream(unsignedXpi))
-        assertFalse(unsignedInspection.isValid)
-        assertTrue(unsignedInspection.hasManifestJson)
-        assertFalse(unsignedInspection.hasMozillaSignature)
     }
 
     @Test
@@ -218,65 +148,5 @@ class SecurityHardeningUnitTest {
                 resourceType = RequestResourceType.SCRIPT
             )
         )
-    }
-
-    @Test
-    fun `userscript parser enforces connect declarations and explicit approvals`() {
-        val source = """
-            // ==UserScript==
-            // @name         API Helper
-            // @match        https://example.org/*
-            // @grant        GM_xmlhttpRequest
-            // @connect      api.example.org
-            // @connect      self
-            // ==/UserScript==
-        """.trimIndent()
-        val parsed = UserscriptMetadataParser.parse(source)
-        assertEquals(listOf("api.example.org", "self"), parsed.connects)
-
-        assertTrue(
-            UserscriptMetadataParser.isConnectHostAllowed(
-                targetUrl = "https://api.example.org/v1/data",
-                pageHost = "example.org",
-                declaredConnects = parsed.connects
-            )
-        )
-        assertTrue(
-            UserscriptMetadataParser.isConnectHostAllowed(
-                targetUrl = "https://sub.example.org/feed.json",
-                pageHost = "example.org",
-                declaredConnects = parsed.connects
-            )
-        )
-        assertFalse(
-            UserscriptMetadataParser.isConnectHostAllowed(
-                targetUrl = "https://unlisted-tracker.net/collect",
-                pageHost = "example.org",
-                declaredConnects = parsed.connects
-            )
-        )
-        assertTrue(
-            UserscriptMetadataParser.isConnectHostAllowed(
-                targetUrl = "https://unlisted-tracker.net/collect",
-                pageHost = "example.org",
-                declaredConnects = parsed.connects,
-                approvedHosts = setOf("unlisted-tracker.net")
-            )
-        )
-    }
-
-    private fun buildSingleZipBytes(name: String, content: ByteArray): ByteArray =
-        buildZipBytes(mapOf(name to content))
-
-    private fun buildZipBytes(entries: Map<String, ByteArray>): ByteArray {
-        val baos = ByteArrayOutputStream()
-        ZipOutputStream(baos).use { zos ->
-            entries.forEach { (name, bytes) ->
-                zos.putNextEntry(ZipEntry(name))
-                zos.write(bytes)
-                zos.closeEntry()
-            }
-        }
-        return baos.toByteArray()
     }
 }

@@ -4,9 +4,11 @@ import com.akash.desktopbrowser.adblock.AdBlockRuleEngine
 import com.akash.desktopbrowser.adblock.RequestResourceType
 import com.akash.desktopbrowser.data.CustomSearchValidation
 import com.akash.desktopbrowser.data.SearchEngineRepository
-import com.akash.desktopbrowser.extension.UserscriptMetadataParser
+import com.akash.desktopbrowser.engine.RedirectGuardPolicy
+import com.akash.desktopbrowser.engine.WebErrorClassifier
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BrowserSettings
+import com.akash.desktopbrowser.model.NetworkErrorKind
 import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.viewmodel.WindowControlsStateHelper
 import com.akash.desktopbrowser.viewmodel.WindowControlsUiState
@@ -208,47 +210,69 @@ class PhaseUpgradeUnitTest {
         assertTrue(cssOther.contains(".ad-banner-global"))
     }
 
-    // --- Phase 3A: Userscript Metadata Parser & Matcher ---
+    // --- Network Error Classifier & Redirect Guard Policy ---
 
     @Test
-    fun `userscript metadata parser extracts directives and matches urls accurately`() {
-        val source = """
-            // ==UserScript==
-            // @name         Clean Reader Mode
-            // @namespace    https://akash.browser/scripts
-            // @version      2.1.4
-            // @description  Beautifies article layouts
-            // @match        https://*.wikipedia.org/wiki/*
-            // @exclude      https://en.wikipedia.org/wiki/Special:*
-            // @run-at       document-start
-            // @grant        GM_addStyle
-            // @grant        GM_getValue
-            // @require      https://cdn.example.org/helper.js
-            // @updateURL    https://cdn.example.org/clean.user.js
-            // ==/UserScript==
-            GM_addStyle('body { max-width: 900px; }');
-        """.trimIndent()
-
-        val meta = UserscriptMetadataParser.parse(source)
-        assertEquals("Clean Reader Mode", meta.name)
-        assertEquals("2.1.4", meta.version)
-        assertEquals("document-start", meta.runAt)
-        assertEquals(listOf("GM_addStyle", "GM_getValue"), meta.grants)
-        assertEquals(listOf("https://cdn.example.org/helper.js"), meta.requires)
-        assertEquals("https://cdn.example.org/clean.user.js", meta.updateUrl)
-
-        assertTrue(
-            UserscriptMetadataParser.matchesUrl(
-                url = "https://en.wikipedia.org/wiki/Kotlin_(programming_language)",
-                matches = meta.matches,
-                excludes = meta.excludes
+    fun `error classifier and redirect guard handle timeouts, offline states, and search redirects properly`() {
+        assertEquals(
+            NetworkErrorKind.TIMED_OUT,
+            WebErrorClassifier.classify(
+                errorCode = android.webkit.WebViewClient.ERROR_TIMEOUT,
+                description = "net::ERR_TIMED_OUT",
+                hasInternetTransport = true,
+                isValidated = true
             )
         )
+        assertEquals(
+            NetworkErrorKind.HOST_NOT_FOUND,
+            WebErrorClassifier.classify(
+                errorCode = android.webkit.WebViewClient.ERROR_HOST_LOOKUP,
+                description = "net::ERR_NAME_NOT_RESOLVED",
+                hasInternetTransport = true,
+                isValidated = true
+            )
+        )
+        assertEquals(
+            NetworkErrorKind.NO_INTERNET,
+            WebErrorClassifier.classify(
+                errorCode = android.webkit.WebViewClient.ERROR_HOST_LOOKUP,
+                description = "net::ERR_NAME_NOT_RESOLVED",
+                hasInternetTransport = false,
+                isValidated = false
+            )
+        )
+
+        // Do not block Omnibox / Google Search server redirects
         assertFalse(
-            UserscriptMetadataParser.matchesUrl(
-                url = "https://en.wikipedia.org/wiki/Special:Search",
-                matches = meta.matches,
-                excludes = meta.excludes
+            RedirectGuardPolicy.shouldBlockCrossOriginRedirect(
+                blockPopupsAndRedirects = true,
+                isForMainFrame = true,
+                isServerRedirect = true,
+                hasUserGesture = false,
+                hasCommittedContent = false,
+                currentHost = "www.google.com",
+                targetHost = "accounts.google.com",
+                nowMs = 10_500L,
+                pageStartMs = 10_000L,
+                lastUserTouchMs = 0L,
+                lastBrowserNavInitiatedMs = 9_900L
+            )
+        )
+
+        // Block unsolicited cross-origin JS/meta redirect right after content already committed without gesture
+        assertTrue(
+            RedirectGuardPolicy.shouldBlockCrossOriginRedirect(
+                blockPopupsAndRedirects = true,
+                isForMainFrame = true,
+                isServerRedirect = false,
+                hasUserGesture = false,
+                hasCommittedContent = true,
+                currentHost = "article.example.com",
+                targetHost = "sketchy-popup.example.net",
+                nowMs = 20_500L,
+                pageStartMs = 20_000L,
+                lastUserTouchMs = 0L,
+                lastBrowserNavInitiatedMs = 1_000L
             )
         )
     }

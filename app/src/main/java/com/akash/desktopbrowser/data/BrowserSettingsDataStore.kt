@@ -13,7 +13,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BrowserConstants
-import com.akash.desktopbrowser.model.BrowserEngineType
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.HomepageBackground
 import com.akash.desktopbrowser.model.SearchEngine
@@ -68,7 +67,6 @@ class BrowserSettingsDataStore(context: Context) {
                 customFilterListUrls = prefs[KEY_CUSTOM_FILTER_URLS] ?: "",
                 customAdBlockRules = prefs[KEY_CUSTOM_ADBLOCK_RULES] ?: "",
                 lastFilterListUpdateMs = prefs[KEY_LAST_FILTER_UPDATE_MS] ?: 0L,
-                browserEngineType = BrowserEngineType.fromId(prefs[KEY_BROWSER_ENGINE]),
                 webViewSoftwareRendering = prefs[KEY_WEBVIEW_SOFTWARE_RENDERING]
                     ?: defaultSoftwareRenderingForEnvironment(),
                 showBookmarkBar = prefs[KEY_SHOW_BOOKMARK_BAR] ?: true,
@@ -113,7 +111,6 @@ class BrowserSettingsDataStore(context: Context) {
             prefs[KEY_CUSTOM_FILTER_URLS] = settings.customFilterListUrls
             prefs[KEY_CUSTOM_ADBLOCK_RULES] = settings.customAdBlockRules
             prefs[KEY_LAST_FILTER_UPDATE_MS] = settings.lastFilterListUpdateMs
-            prefs[KEY_BROWSER_ENGINE] = settings.browserEngineType.id
             prefs[KEY_WEBVIEW_SOFTWARE_RENDERING] = settings.webViewSoftwareRendering
             prefs[KEY_SHOW_BOOKMARK_BAR] = settings.showBookmarkBar
             prefs[KEY_SHOW_SHORTCUTS] = settings.showHomepageShortcuts
@@ -159,7 +156,6 @@ class BrowserSettingsDataStore(context: Context) {
         private val KEY_CUSTOM_FILTER_URLS = stringPreferencesKey("custom_filter_list_urls")
         private val KEY_CUSTOM_ADBLOCK_RULES = stringPreferencesKey("custom_adblock_rules")
         private val KEY_LAST_FILTER_UPDATE_MS = longPreferencesKey("last_filter_list_update_ms")
-        private val KEY_BROWSER_ENGINE = stringPreferencesKey("browser_engine_type")
         private val KEY_WEBVIEW_SOFTWARE_RENDERING = booleanPreferencesKey("webview_software_rendering")
         private val KEY_SHOW_BOOKMARK_BAR = booleanPreferencesKey("show_bookmark_bar")
         private val KEY_SHOW_SHORTCUTS = booleanPreferencesKey("show_homepage_shortcuts")

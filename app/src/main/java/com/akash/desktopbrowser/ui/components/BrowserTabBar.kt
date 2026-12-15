@@ -2,6 +2,7 @@ package com.akash.desktopbrowser.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,19 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CropSquare
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.FilterNone
-import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Minimize
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.PictureInPictureAlt
-import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -64,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BrowserTab
+import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
 import com.example.R
 
@@ -92,18 +83,18 @@ fun BrowserTabBar(
     var overflowControlsOpen by remember { mutableStateOf(false) }
 
     val themeIcon = when (themeMode) {
-        AppThemeMode.LIGHT -> Icons.Default.LightMode
-        AppThemeMode.DARK -> Icons.Default.DarkMode
-        AppThemeMode.SYSTEM -> Icons.Default.BrightnessAuto
+        AppThemeMode.LIGHT -> AppIcons.LightMode()
+        AppThemeMode.DARK -> AppIcons.DarkMode()
+        AppThemeMode.SYSTEM -> AppIcons.BrightnessAuto()
     }
-    val bigRestoreIcon = if (isCompactChrome) Icons.Default.CropSquare else Icons.Default.FilterNone
+    val bigRestoreIcon = if (isCompactChrome) AppIcons.CropSquare() else AppIcons.FilterNone()
     val bigRestoreLabel = if (isCompactChrome) {
         stringResource(R.string.window_ctrl_big)
     } else {
         stringResource(R.string.window_ctrl_restore)
     }
 
-    val tabBarHeight = if (isCompactChrome) 34.dp else 40.dp
+    val tabBarHeight = if (isCompactChrome) 38.dp else 42.dp
 
     Surface(
         modifier = modifier
@@ -117,13 +108,13 @@ fun BrowserTabBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 4.dp, end = 2.dp, top = 2.dp),
+                    .padding(start = 4.dp, end = 4.dp, top = 4.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
                 IconButton(
                     onClick = onTabSearch,
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(30.dp)
                         .align(Alignment.CenterVertically)
                         .testTag("tab_search_button")
                 ) {
@@ -138,27 +129,27 @@ fun BrowserTabBar(
                 if (isIncognitoSession) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFF424347),
+                        color = palette.menuItemContainer,
                         modifier = Modifier
                             .align(Alignment.CenterVertically)
                             .padding(end = 4.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.PrivacyTip,
+                                imageVector = AppIcons.PrivacyTip(),
                                 contentDescription = "Incognito mode active",
-                                tint = Color.White,
+                                tint = palette.primaryText,
                                 modifier = Modifier.size(12.dp)
                             )
-                            Spacer(Modifier.width(3.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Incognito",
-                                color = Color.White,
+                                text = "Private",
+                                color = palette.primaryText,
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -170,7 +161,7 @@ fun BrowserTabBar(
                         .fillMaxHeight()
                         .horizontalScroll(scrollState),
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     tabs.forEach { tab ->
                         val isActive = tab.id == activeTabId
@@ -187,7 +178,7 @@ fun BrowserTabBar(
                     IconButton(
                         onClick = onNewTab,
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(30.dp)
                             .align(Alignment.CenterVertically)
                             .testTag("new_tab_button")
                     ) {
@@ -203,7 +194,7 @@ fun BrowserTabBar(
                 if (collapseWindowControls) {
                     Box(modifier = Modifier.align(Alignment.CenterVertically)) {
                         WindowControlTooltipButton(
-                            icon = Icons.Default.MoreHoriz,
+                            icon = AppIcons.MoreHoriz(),
                             label = stringResource(R.string.window_ctrl_overflow),
                             testTag = "window_controls_overflow_button",
                             tint = palette.windowControlText,
@@ -211,51 +202,53 @@ fun BrowserTabBar(
                         )
                         DropdownMenu(
                             expanded = overflowControlsOpen,
-                            onDismissRequest = { overflowControlsOpen = false }
+                            onDismissRequest = { overflowControlsOpen = false },
+                            containerColor = palette.menuBackground,
+                            shape = RoundedCornerShape(16.dp)
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Theme: ${themeMode.label}") },
-                                leadingIcon = { Icon(themeIcon, contentDescription = null) },
+                                text = { Text("Theme: ${themeMode.label}", color = palette.primaryText) },
+                                leadingIcon = { Icon(themeIcon, contentDescription = null, tint = palette.primaryText, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     overflowControlsOpen = false
                                     onCycleTheme()
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.window_ctrl_minimize)) },
-                                leadingIcon = { Icon(Icons.Default.Minimize, contentDescription = null) },
+                                text = { Text(stringResource(R.string.window_ctrl_minimize), color = palette.primaryText) },
+                                leadingIcon = { Icon(AppIcons.Minimize(), contentDescription = null, tint = palette.primaryText, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     overflowControlsOpen = false
                                     onMinimizeWindow()
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.window_ctrl_pip)) },
-                                leadingIcon = { Icon(Icons.Default.PictureInPictureAlt, contentDescription = null) },
+                                text = { Text(stringResource(R.string.window_ctrl_pip), color = palette.primaryText) },
+                                leadingIcon = { Icon(AppIcons.Pip(), contentDescription = null, tint = palette.primaryText, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     overflowControlsOpen = false
                                     onSmallWindowPip()
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text(bigRestoreLabel) },
-                                leadingIcon = { Icon(bigRestoreIcon, contentDescription = null) },
+                                text = { Text(bigRestoreLabel, color = palette.primaryText) },
+                                leadingIcon = { Icon(bigRestoreIcon, contentDescription = null, tint = palette.primaryText, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     overflowControlsOpen = false
                                     onToggleBigRestore()
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.window_ctrl_fullscreen)) },
-                                leadingIcon = { Icon(Icons.Default.Fullscreen, contentDescription = null) },
+                                text = { Text(stringResource(R.string.window_ctrl_fullscreen), color = palette.primaryText) },
+                                leadingIcon = { Icon(AppIcons.Fullscreen(), contentDescription = null, tint = palette.primaryText, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     overflowControlsOpen = false
                                     onFullscreenToggle()
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.window_ctrl_close)) },
-                                leadingIcon = { Icon(Icons.Default.Close, contentDescription = null) },
+                                text = { Text(stringResource(R.string.window_ctrl_close), color = palette.dangerRed) },
+                                leadingIcon = { Icon(Icons.Default.Close, contentDescription = null, tint = palette.dangerRed, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     overflowControlsOpen = false
                                     onCloseWindow()
@@ -278,14 +271,14 @@ fun BrowserTabBar(
                             onClick = onCycleTheme
                         )
                         WindowControlTooltipButton(
-                            icon = Icons.Default.Minimize,
+                            icon = AppIcons.Minimize(),
                             label = stringResource(R.string.window_ctrl_minimize),
                             testTag = "window_minimize_button",
                             tint = palette.windowControlText,
                             onClick = onMinimizeWindow
                         )
                         WindowControlTooltipButton(
-                            icon = Icons.Default.PictureInPictureAlt,
+                            icon = AppIcons.Pip(),
                             label = stringResource(R.string.window_ctrl_pip),
                             testTag = "window_pip_button",
                             tint = palette.windowControlText,
@@ -299,7 +292,7 @@ fun BrowserTabBar(
                             onClick = onToggleBigRestore
                         )
                         WindowControlTooltipButton(
-                            icon = Icons.Default.Fullscreen,
+                            icon = AppIcons.Fullscreen(),
                             label = stringResource(R.string.window_ctrl_fullscreen),
                             testTag = "window_fullscreen_button",
                             tint = palette.windowControlText,
@@ -336,7 +329,7 @@ private fun WindowControlTooltipButton(
         IconButton(
             onClick = onClick,
             modifier = Modifier
-                .width(40.dp)
+                .width(38.dp)
                 .height(34.dp)
                 .testTag(testTag)
         ) {
@@ -360,85 +353,96 @@ private fun DesktopTabChip(
     onClose: () -> Unit
 ) {
     val palette = LocalChromePalette.current
-    val bgColor = if (isActive) palette.activeTabBackground else Color.Transparent
+    val bgColor = if (isActive) palette.activeTabBackground else palette.inactiveTabHover.copy(alpha = 0.45f)
 
     Surface(
         modifier = Modifier
-            .widthIn(min = if (isCompact) 96.dp else 128.dp, max = if (isCompact) 160.dp else 210.dp)
+            .widthIn(min = if (isCompact) 98.dp else 132.dp, max = if (isCompact) 168.dp else 216.dp)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp))
+            .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
             .clickable(onClick = onSelect)
             .testTag("tab_chip_${tab.id}"),
-        shape = RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp),
+        shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp),
         color = bgColor
     ) {
-        Row(
-            modifier = Modifier
-                .padding(start = 10.dp, end = 6.dp)
-                .fillMaxHeight(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            when {
-                tab.isLoading -> {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(13.dp),
-                        strokeWidth = 1.8.dp,
-                        color = palette.accentBlue
-                    )
-                }
-                tab.isIncognito -> {
-                    Icon(
-                        imageVector = Icons.Default.PrivacyTip,
-                        contentDescription = "Incognito tab",
-                        tint = palette.secondaryText,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-                favicon != null -> {
-                    Image(
-                        bitmap = favicon.asImageBitmap(),
-                        contentDescription = "Site icon",
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-                else -> {
-                    Icon(
-                        imageVector = Icons.Default.Language,
-                        contentDescription = "Webpage icon",
-                        tint = palette.secondaryText,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(7.dp))
-
-            Text(
-                text = tab.title.ifBlank { "New Tab" },
-                color = if (isActive) palette.primaryText else palette.secondaryText,
-                fontSize = if (isCompact) 11.sp else 12.sp,
-                fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-
-            Spacer(Modifier.width(4.dp))
-
-            Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onClose)
-                    .testTag("close_tab_${tab.id}"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Close tab ${tab.title}",
-                    tint = palette.secondaryText,
-                    modifier = Modifier.size(12.dp)
+        Box(modifier = Modifier.fillMaxHeight()) {
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(palette.accentBlue)
                 )
+            }
+            Row(
+                modifier = Modifier
+                    .padding(start = 10.dp, end = 6.dp)
+                    .fillMaxHeight(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when {
+                    tab.isLoading -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 1.8.dp,
+                            color = palette.accentBlue
+                        )
+                    }
+                    tab.isIncognito -> {
+                        Icon(
+                            imageVector = AppIcons.PrivacyTip(),
+                            contentDescription = "Incognito tab",
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    favicon != null -> {
+                        Image(
+                            bitmap = favicon.asImageBitmap(),
+                            contentDescription = "Site icon",
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = AppIcons.Language(),
+                            contentDescription = "Webpage icon",
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(7.dp))
+
+                Text(
+                    text = tab.title.ifBlank { "New Tab" },
+                    color = if (isActive) palette.primaryText else palette.secondaryText,
+                    fontSize = if (isCompact) 11.5.sp else 12.sp,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Spacer(Modifier.width(4.dp))
+
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .clickable(onClick = onClose)
+                        .testTag("close_tab_${tab.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close tab ${tab.title}",
+                        tint = palette.secondaryText,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
             }
         }
     }

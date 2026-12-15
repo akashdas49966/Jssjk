@@ -85,38 +85,6 @@ data class SitePermissionEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "userscripts")
-data class UserscriptEntity(
-    @PrimaryKey val id: String,
-    val name: String,
-    val namespace: String = "",
-    val version: String = "1.0",
-    val description: String = "",
-    val source: String,
-    val enabled: Boolean = true,
-    val matches: String, // newline separated @match / @include patterns
-    val excludes: String = "", // newline separated @exclude patterns
-    val runAt: String = "document-end", // document-start, document-end, document-idle
-    val grants: String = "", // newline separated @grant permissions
-    val requires: String = "", // newline separated @require URLs
-    val connects: String = "", // newline separated @connect domains
-    val updateUrl: String = "",
-    val installedAt: Long = System.currentTimeMillis()
-)
-
-@Entity(tableName = "installed_addons")
-data class InstalledAddonEntity(
-    @PrimaryKey val id: String,
-    val slug: String,
-    val name: String,
-    val summary: String,
-    val version: String,
-    val permissionsText: String,
-    val homepageUrl: String,
-    val enabled: Boolean = true,
-    val installedAt: Long = System.currentTimeMillis()
-)
-
 @Entity(tableName = "filter_lists")
 data class FilterListEntity(
     @PrimaryKey val id: String,
@@ -254,29 +222,6 @@ interface BrowserDao {
     @Query("DELETE FROM downloads WHERE timestamp >= :sinceTimestamp")
     suspend fun deleteDownloadsSince(sinceTimestamp: Long)
 
-    // --- Userscripts ---
-    @Query("SELECT * FROM userscripts ORDER BY installedAt DESC")
-    fun observeUserscripts(): Flow<List<UserscriptEntity>>
-
-    @Query("SELECT * FROM userscripts")
-    suspend fun getAllUserscripts(): List<UserscriptEntity>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertUserscript(script: UserscriptEntity)
-
-    @Query("DELETE FROM userscripts WHERE id = :id")
-    suspend fun deleteUserscript(id: String)
-
-    // --- Installed Add-ons (GeckoView / AMO metadata) ---
-    @Query("SELECT * FROM installed_addons ORDER BY installedAt DESC")
-    fun observeInstalledAddons(): Flow<List<InstalledAddonEntity>>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertInstalledAddon(addon: InstalledAddonEntity)
-
-    @Query("DELETE FROM installed_addons WHERE id = :id")
-    suspend fun deleteInstalledAddon(id: String)
-
     // --- Ad Blocker Filter Lists ---
     @Query("SELECT * FROM filter_lists ORDER BY name ASC")
     fun observeFilterLists(): Flow<List<FilterListEntity>>
@@ -304,11 +249,9 @@ interface BrowserDao {
         TabSessionEntity::class,
         SiteControlEntity::class,
         SitePermissionEntity::class,
-        UserscriptEntity::class,
-        InstalledAddonEntity::class,
         FilterListEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -406,6 +349,13 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `userscripts`")
+                db.execSQL("DROP TABLE IF EXISTS `installed_addons`")
+            }
+        }
+
         fun getInstance(context: Context): BrowserDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -413,7 +363,7 @@ abstract class BrowserDatabase : RoomDatabase() {
                     BrowserDatabase::class.java,
                     "akash_desktop_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

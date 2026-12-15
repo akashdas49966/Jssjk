@@ -76,8 +76,6 @@ class BrowserRepository(context: Context) {
 
     val siteControlsFlow: Flow<List<SiteControlEntity>> = dao.observeSiteControls()
     val sitePermissionsFlow: Flow<List<SitePermissionEntity>> = dao.observeSitePermissions()
-    val userscriptsFlow: Flow<List<UserscriptEntity>> = dao.observeUserscripts()
-    val installedAddonsFlow: Flow<List<InstalledAddonEntity>> = dao.observeInstalledAddons()
     val filterListsFlow: Flow<List<FilterListEntity>> = dao.observeFilterLists()
 
     suspend fun seedDefaultsIfNeeded() = withContext(Dispatchers.IO) {

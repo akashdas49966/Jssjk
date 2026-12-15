@@ -1,5 +1,6 @@
 package com.akash.desktopbrowser.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,23 +20,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Bookmarks
-import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,17 +45,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BookmarkItem
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.BrowserTab
 import com.akash.desktopbrowser.model.SuggestionItem
+import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
 import com.example.R
 
@@ -71,6 +70,8 @@ fun BrowserToolbar(
     searchEngineName: String,
     isBookmarked: Boolean,
     isCompactChrome: Boolean,
+    isFullscreen: Boolean,
+    themeMode: AppThemeMode,
     blockedCount: Int,
     adBlockActiveForSite: Boolean,
     suggestions: List<SuggestionItem>,
@@ -88,19 +89,28 @@ fun BrowserToolbar(
     onToggleDesktopMode: () -> Unit,
     onZoomIn: () -> Unit,
     onZoomOut: () -> Unit,
+    onNewTab: () -> Unit,
+    onOpenIncognitoTab: () -> Unit,
     onOpenSiteControls: () -> Unit,
-    onOpenExtensions: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
-    onOpenIncognitoTab: () -> Unit,
+    onFullscreenToggle: () -> Unit,
+    onEnterPipMode: () -> Unit,
+    onCycleTheme: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenProjectStudio: () -> Unit,
     onSecurityBadgeClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalChromePalette.current
     var overflowExpanded by remember { mutableStateOf(false) }
+
+    val canGoBack = activeTab?.canGoBack == true ||
+        (activeTab?.url != null && activeTab.url != BrowserConstants.HOME_URL)
+    val canGoForward = activeTab?.canGoForward == true
+    val isDesktopMode = activeTab?.isDesktopMode ?: true
+    val isLoading = activeTab?.isLoading == true
+    val zoomPercent = activeTab?.zoomPercent ?: 100
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -110,40 +120,49 @@ fun BrowserToolbar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isCompactChrome) 40.dp else 46.dp)
-                    .padding(horizontal = if (isCompactChrome) 4.dp else 6.dp),
+                    .height(if (isCompactChrome) 46.dp else 48.dp)
+                    .padding(horizontal = if (isCompactChrome) 4.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ToolbarIconButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.nav_back),
-                    enabled = activeTab?.canGoBack == true || (activeTab?.url != null && activeTab.url != BrowserConstants.HOME_URL),
-                    isCompact = isCompactChrome,
-                    testTag = "nav_back_button",
-                    onClick = onBack
-                )
-                ToolbarIconButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = stringResource(R.string.nav_forward),
-                    enabled = activeTab?.canGoForward == true,
-                    isCompact = isCompactChrome,
-                    testTag = "nav_forward_button",
-                    onClick = onForward
-                )
-                ToolbarIconButton(
-                    icon = if (activeTab?.isLoading == true) Icons.Default.Close else Icons.Default.Refresh,
-                    contentDescription = stringResource(if (activeTab?.isLoading == true) R.string.nav_stop else R.string.nav_reload),
-                    enabled = true,
-                    isCompact = isCompactChrome,
-                    testTag = "nav_reload_button",
-                    onClick = onRefreshOrStop
-                )
                 if (!isCompactChrome) {
+                    ToolbarIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.nav_back),
+                        enabled = canGoBack,
+                        isCompact = false,
+                        testTag = "nav_back_button",
+                        onClick = onBack
+                    )
+                    ToolbarIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = stringResource(R.string.nav_forward),
+                        enabled = canGoForward,
+                        isCompact = false,
+                        testTag = "nav_forward_button",
+                        onClick = onForward
+                    )
+                    ToolbarIconButton(
+                        icon = if (isLoading) Icons.Default.Close else Icons.Default.Refresh,
+                        contentDescription = stringResource(if (isLoading) R.string.nav_stop else R.string.nav_reload),
+                        enabled = true,
+                        isCompact = false,
+                        testTag = "nav_reload_button",
+                        onClick = onRefreshOrStop
+                    )
                     ToolbarIconButton(
                         icon = Icons.Default.Home,
                         contentDescription = stringResource(R.string.nav_home),
                         enabled = true,
                         isCompact = false,
+                        testTag = "nav_home_button",
+                        onClick = onHome
+                    )
+                } else {
+                    ToolbarIconButton(
+                        icon = Icons.Default.Home,
+                        contentDescription = stringResource(R.string.nav_home),
+                        enabled = true,
+                        isCompact = true,
                         testTag = "nav_home_button",
                         onClick = onHome
                     )
@@ -156,9 +175,9 @@ fun BrowserToolbar(
                     currentUrl = activeTab?.url ?: "",
                     searchEngineName = searchEngineName,
                     isBookmarked = isBookmarked,
-                    isDesktopMode = activeTab?.isDesktopMode ?: true,
+                    isDesktopMode = isDesktopMode,
                     isCompactChrome = isCompactChrome,
-                    zoomPercent = activeTab?.zoomPercent ?: 100,
+                    zoomPercent = zoomPercent,
                     hasSslError = !activeTab?.sslErrorMessage.isNullOrBlank(),
                     suggestions = suggestions,
                     showSuggestions = showSuggestions,
@@ -176,11 +195,22 @@ fun BrowserToolbar(
                         .padding(horizontal = 4.dp)
                 )
 
-                // Phase 2 & 4: Ad Blocker Shield button with blocked count badge
+                if (isCompactChrome) {
+                    ToolbarIconButton(
+                        icon = if (isLoading) Icons.Default.Close else Icons.Default.Refresh,
+                        contentDescription = stringResource(if (isLoading) R.string.nav_stop else R.string.nav_reload),
+                        enabled = true,
+                        isCompact = true,
+                        testTag = "nav_reload_button",
+                        onClick = onRefreshOrStop
+                    )
+                }
+
+                // Ad Blocker Shield button with blocked count badge
                 IconButton(
                     onClick = onOpenSiteControls,
                     modifier = Modifier
-                        .size(if (isCompactChrome) 30.dp else 34.dp)
+                        .size(if (isCompactChrome) 36.dp else 36.dp)
                         .testTag("toolbar_shield_button")
                 ) {
                     BadgedBox(
@@ -196,33 +226,17 @@ fun BrowserToolbar(
                         }
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Shield,
+                            imageVector = AppIcons.Shield(),
                             contentDescription = stringResource(R.string.toolbar_shield),
                             tint = if (adBlockActiveForSite) palette.accentBlue else palette.secondaryText,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
 
                 if (!isCompactChrome) {
                     ToolbarIconButton(
-                        icon = Icons.Default.Extension,
-                        contentDescription = stringResource(R.string.toolbar_extensions),
-                        enabled = true,
-                        isCompact = false,
-                        testTag = "open_extensions_button",
-                        onClick = onOpenExtensions
-                    )
-                    ToolbarIconButton(
-                        icon = Icons.Default.FolderZip,
-                        contentDescription = stringResource(R.string.toolbar_project_studio),
-                        enabled = true,
-                        isCompact = false,
-                        testTag = "open_project_studio_button",
-                        onClick = onOpenProjectStudio
-                    )
-                    ToolbarIconButton(
-                        icon = Icons.Default.Bookmarks,
+                        icon = AppIcons.Bookmarks(),
                         contentDescription = stringResource(R.string.toolbar_bookmarks),
                         enabled = true,
                         isCompact = false,
@@ -230,7 +244,7 @@ fun BrowserToolbar(
                         onClick = onOpenBookmarks
                     )
                     ToolbarIconButton(
-                        icon = Icons.Default.Download,
+                        icon = AppIcons.Download(),
                         contentDescription = stringResource(R.string.toolbar_downloads),
                         enabled = true,
                         isCompact = false,
@@ -251,103 +265,485 @@ fun BrowserToolbar(
 
                     DropdownMenu(
                         expanded = overflowExpanded,
-                        onDismissRequest = { overflowExpanded = false }
+                        onDismissRequest = { overflowExpanded = false },
+                        containerColor = palette.menuBackground,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .width(276.dp)
+                            .testTag("browser_overflow_menu")
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.site_controls_title)) },
-                            leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null) },
+                        // Top Quick Actions Strip
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.menuItemContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                QuickMenuTile(
+                                    icon = Icons.AutoMirrored.Filled.ArrowForward,
+                                    label = stringResource(R.string.nav_forward),
+                                    enabled = canGoForward,
+                                    active = false,
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onForward()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                QuickMenuTile(
+                                    icon = if (isBookmarked) Icons.Default.Star else AppIcons.StarBorder(),
+                                    label = stringResource(
+                                        if (isBookmarked) R.string.menu_bookmark_saved else R.string.menu_bookmark_add
+                                    ),
+                                    enabled = true,
+                                    active = isBookmarked,
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onToggleBookmark()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                QuickMenuTile(
+                                    icon = if (isDesktopMode) AppIcons.DesktopWindows() else AppIcons.Smartphone(),
+                                    label = stringResource(
+                                        if (isDesktopMode) R.string.menu_desktop_site else R.string.menu_mobile_site
+                                    ),
+                                    enabled = true,
+                                    active = isDesktopMode,
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onToggleDesktopMode()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                QuickMenuTile(
+                                    icon = if (isLoading) Icons.Default.Close else Icons.Default.Refresh,
+                                    label = stringResource(if (isLoading) R.string.nav_stop else R.string.nav_reload),
+                                    enabled = true,
+                                    active = false,
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onRefreshOrStop()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+
+                        MenuActionRow(
+                            icon = Icons.Default.Add,
+                            label = stringResource(R.string.nav_new_tab),
+                            testTag = "menu_new_tab",
                             onClick = {
                                 overflowExpanded = false
-                                onOpenSiteControls()
+                                onNewTab()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.toolbar_extensions)) },
-                            leadingIcon = { Icon(Icons.Default.Extension, contentDescription = null) },
-                            onClick = {
-                                overflowExpanded = false
-                                onOpenExtensions()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.toolbar_project_studio)) },
-                            leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
-                            onClick = {
-                                overflowExpanded = false
-                                onOpenProjectStudio()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("New Incognito Tab") },
-                            leadingIcon = { Icon(Icons.Default.PrivacyTip, contentDescription = null) },
+                        MenuActionRow(
+                            icon = AppIcons.PrivacyTip(),
+                            label = stringResource(R.string.nav_new_incognito_tab),
+                            testTag = "menu_new_incognito_tab",
                             onClick = {
                                 overflowExpanded = false
                                 onOpenIncognitoTab()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("History") },
-                            leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
-                            onClick = {
-                                overflowExpanded = false
-                                onOpenHistory()
-                            }
+
+                        HorizontalDivider(
+                            color = palette.dividerColor.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                         )
-                        DropdownMenuItem(
-                            text = { Text("Bookmarks") },
-                            leadingIcon = { Icon(Icons.Default.Bookmarks, contentDescription = null) },
+
+                        MenuActionRow(
+                            icon = AppIcons.Bookmarks(),
+                            label = stringResource(R.string.toolbar_bookmarks),
+                            testTag = "menu_bookmarks",
                             onClick = {
                                 overflowExpanded = false
                                 onOpenBookmarks()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("Downloads") },
-                            leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                        MenuActionRow(
+                            icon = AppIcons.History(),
+                            label = stringResource(R.string.toolbar_history),
+                            testTag = "menu_history",
+                            onClick = {
+                                overflowExpanded = false
+                                onOpenHistory()
+                            }
+                        )
+                        MenuActionRow(
+                            icon = AppIcons.Download(),
+                            label = stringResource(R.string.toolbar_downloads),
+                            testTag = "menu_downloads",
                             onClick = {
                                 overflowExpanded = false
                                 onOpenDownloads()
                             }
                         )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("Zoom In (+10%)") },
+                        MenuActionRow(
+                            icon = AppIcons.Shield(),
+                            label = stringResource(R.string.site_controls_title),
+                            iconTint = if (adBlockActiveForSite) palette.accentBlue else palette.primaryText,
+                            trailingBadge = if (blockedCount > 0) blockedCount.toString() else null,
+                            testTag = "menu_site_controls",
                             onClick = {
                                 overflowExpanded = false
-                                onZoomIn()
+                                onOpenSiteControls()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("Zoom Out (-10%)") },
+
+                        HorizontalDivider(
+                            color = palette.dividerColor.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        )
+
+                        // Interactive Zoom Control Row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Tune(),
+                                contentDescription = null,
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = stringResource(R.string.menu_zoom_label),
+                                color = palette.primaryText,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = palette.menuItemContainer,
+                                border = BorderStroke(1.dp, palette.dividerColor.copy(alpha = 0.6f))
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))
+                                            .clickable(onClick = onZoomOut)
+                                            .testTag("menu_zoom_out"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = AppIcons.Remove(),
+                                            contentDescription = stringResource(R.string.menu_zoom_out),
+                                            tint = palette.primaryText,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "$zoomPercent%",
+                                        color = palette.primaryText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
+                                            .clickable(onClick = onZoomIn)
+                                            .testTag("menu_zoom_in"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = stringResource(R.string.menu_zoom_in),
+                                            tint = palette.primaryText,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        MenuActionRow(
+                            icon = if (isFullscreen) AppIcons.FullscreenExit() else AppIcons.Fullscreen(),
+                            label = stringResource(
+                                if (isFullscreen) R.string.window_ctrl_exit_fullscreen else R.string.menu_fullscreen
+                            ),
+                            testTag = "menu_fullscreen",
                             onClick = {
                                 overflowExpanded = false
-                                onZoomOut()
+                                onFullscreenToggle()
                             }
                         )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.settings_title)) },
-                            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        MenuActionRow(
+                            icon = AppIcons.Pip(),
+                            label = stringResource(R.string.menu_pip),
+                            testTag = "menu_pip",
+                            onClick = {
+                                overflowExpanded = false
+                                onEnterPipMode()
+                            }
+                        )
+                        MenuActionRow(
+                            icon = AppIcons.Palette(),
+                            label = stringResource(R.string.menu_theme_prefix, themeMode.label),
+                            testTag = "menu_theme_cycle",
+                            onClick = {
+                                overflowExpanded = false
+                                onCycleTheme()
+                            }
+                        )
+
+                        HorizontalDivider(
+                            color = palette.dividerColor.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        )
+
+                        MenuActionRow(
+                            icon = Icons.Default.Settings,
+                            label = stringResource(R.string.menu_settings),
+                            testTag = "menu_settings",
                             onClick = {
                                 overflowExpanded = false
                                 onOpenSettings()
                             }
                         )
+                        Spacer(Modifier.height(4.dp))
                     }
                 }
             }
 
-            if (activeTab?.isLoading == true) {
+            if (isLoading) {
                 LinearProgressIndicator(
-                    progress = { (activeTab.progress.coerceIn(5, 100) / 100f) },
+                    progress = { (activeTab?.progress?.coerceIn(5, 100) ?: 10) / 100f },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.dp),
+                        .height(2.5.dp),
                     color = palette.accentBlue,
                     trackColor = palette.dividerColor.copy(alpha = 0.25f)
                 )
             } else {
                 HorizontalDivider(color = palette.dividerColor.copy(alpha = 0.7f))
+            }
+        }
+    }
+}
+
+@Composable
+fun CompactBottomNavBar(
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    tabCount: Int,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onHome: () -> Unit,
+    onShowTabs: () -> Unit,
+    onNewTab: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalChromePalette.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = palette.toolbarBackground,
+        tonalElevation = 3.dp
+    ) {
+        Column {
+            HorizontalDivider(color = palette.dividerColor.copy(alpha = 0.7f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    enabled = canGoBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("bottom_nav_back")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.nav_back),
+                        tint = if (canGoBack) palette.primaryText else palette.secondaryText.copy(alpha = 0.4f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onForward,
+                    enabled = canGoForward,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("bottom_nav_forward")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = stringResource(R.string.nav_forward),
+                        tint = if (canGoForward) palette.primaryText else palette.secondaryText.copy(alpha = 0.4f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onHome,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("bottom_nav_home")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Home,
+                        contentDescription = stringResource(R.string.nav_home),
+                        tint = palette.primaryText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onShowTabs)
+                        .testTag("bottom_nav_tabs"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.6.dp, palette.primaryText),
+                        modifier = Modifier.size(22.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (tabCount > 99) "99" else tabCount.toString(),
+                                color = palette.primaryText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = onNewTab,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("bottom_nav_new_tab")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = stringResource(R.string.nav_new_tab),
+                        tint = palette.primaryText,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickMenuTile(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalChromePalette.current
+    val tint = when {
+        !enabled -> palette.secondaryText.copy(alpha = 0.4f)
+        active -> palette.accentBlue
+        else -> palette.primaryText
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 10.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun MenuActionRow(
+    icon: ImageVector,
+    label: String,
+    testTag: String,
+    iconTint: Color? = null,
+    trailingBadge: String? = null,
+    onClick: () -> Unit
+) {
+    val palette = LocalChromePalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint ?: palette.secondaryText,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = label,
+            color = palette.primaryText,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (!trailingBadge.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = palette.accentBlue.copy(alpha = 0.16f)
+            ) {
+                Text(
+                    text = trailingBadge,
+                    color = palette.accentBlue,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
             }
         }
     }
@@ -366,7 +762,7 @@ fun DesktopBookmarkBar(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(30.dp),
+            .height(32.dp),
         color = palette.bookmarkBarBackground
     ) {
         Column {
@@ -406,6 +802,7 @@ fun DesktopBookmarkBar(
                     text = "Manage...",
                     color = palette.accentBlue,
                     fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(onClick = onManageBookmarks)
@@ -432,14 +829,14 @@ private fun ToolbarIconButton(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier
-            .size(if (isCompact) 30.dp else 34.dp)
+            .size(if (isCompact) 36.dp else 36.dp)
             .testTag(testTag)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (enabled) palette.primaryText else palette.secondaryText.copy(alpha = 0.45f),
-            modifier = Modifier.size(if (isCompact) 16.dp else 18.dp)
+            tint = if (enabled) palette.primaryText else palette.secondaryText.copy(alpha = 0.42f),
+            modifier = Modifier.size(if (isCompact) 19.dp else 19.dp)
         )
     }
 }

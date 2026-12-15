@@ -22,16 +22,6 @@ enum class WebsiteDarkMode(val id: String, val label: String) {
     }
 }
 
-enum class BrowserEngineType(val id: String, val label: String) {
-    WEBVIEW("webview", "System WebView"),
-    GECKOVIEW("geckoview", "Firefox GeckoView (WebExtensions)");
-
-    companion object {
-        fun fromId(id: String?): BrowserEngineType =
-            entries.firstOrNull { it.id == id } ?: WEBVIEW
-    }
-}
-
 data class BrowserSettings(
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val customSearchUrlTemplate: String = "",
@@ -62,7 +52,6 @@ data class BrowserSettings(
     val customFilterListUrls: String = "",
     val customAdBlockRules: String = "",
     val lastFilterListUpdateMs: Long = 0L,
-    val browserEngineType: BrowserEngineType = BrowserEngineType.WEBVIEW,
     val webViewSoftwareRendering: Boolean = false,
     val showBookmarkBar: Boolean = true,
     val showHomepageShortcuts: Boolean = true,

@@ -24,13 +24,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Refresh
+import com.akash.desktopbrowser.ui.theme.AppIcons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -230,7 +227,7 @@ fun BookmarksManagerDialog(
                             onClick = { selectedFolderId = folder.id },
                             label = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Icon(AppIcons.Folder(), contentDescription = null, modifier = Modifier.size(13.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(folder.name, fontSize = 11.sp)
                                 }
@@ -456,7 +453,7 @@ fun DownloadsManagerDialog(
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(AppIcons.Download(), contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(
                                             text = item.fileName,
@@ -476,7 +473,7 @@ fun DownloadsManagerDialog(
                                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                                         if (item.state == DownloadState.COMPLETED) {
                                             TextButton(onClick = { onOpenFile(item) }) {
-                                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Icon(AppIcons.OpenInNew(), contentDescription = null, modifier = Modifier.size(14.dp))
                                                 Spacer(Modifier.width(4.dp))
                                                 Text("Open", fontSize = 12.sp)
                                             }
@@ -727,7 +724,7 @@ fun GoogleAppsLauncherDialog(
 fun IncognitoDisclosureDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.PrivacyTip, contentDescription = null) },
+        icon = { Icon(AppIcons.PrivacyTip(), contentDescription = null) },
         title = { Text("Incognito Privacy Disclosure") },
         text = { Text(IncognitoManager.PRIVACY_LIMITATION_SUMMARY, fontSize = 13.sp) },
         confirmButton = { Button(onClick = onDismiss) { Text("Got it") } }

@@ -111,6 +111,15 @@ enum class HomepageBackground(
     }
 }
 
+enum class NetworkErrorKind {
+    NONE,
+    NO_INTERNET,
+    TIMED_OUT,
+    HOST_NOT_FOUND,
+    CONNECTION_FAILED,
+    GENERIC
+}
+
 data class BrowserTab(
     val id: String = UUID.randomUUID().toString(),
     val url: String = BrowserConstants.HOME_URL,
@@ -118,10 +127,14 @@ data class BrowserTab(
     val isIncognito: Boolean = false,
     val isDesktopMode: Boolean = true,
     val isLoading: Boolean = false,
+    val hasCommittedContent: Boolean = false,
     val progress: Int = 0,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val errorMessage: String? = null,
+    val networkErrorKind: NetworkErrorKind = NetworkErrorKind.NONE,
+    val networkErrorCode: Int? = null,
+    val failingUrl: String? = null,
     val sslErrorMessage: String? = null,
     val sslErrorFailingUrl: String? = null,
     val httpsUpgradeFailedUrl: String? = null,

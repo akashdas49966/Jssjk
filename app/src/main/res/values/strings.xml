@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Akash Desktop Browser</string>
 
-    <!-- Desktop Window Controls (6B & 6C) -->
+    <!-- Desktop Window Controls -->
     <string name="window_ctrl_theme_toggle">Cycle Light, Dark, and System theme</string>
     <string name="window_ctrl_minimize">Minimize window</string>
     <string name="window_ctrl_pip">Small floating window (Picture-in-Picture)</string>
@@ -30,29 +30,46 @@
     <string name="nav_reload">Reload</string>
     <string name="nav_stop">Stop loading</string>
     <string name="nav_home">Homepage</string>
-    <string name="toolbar_shield">Site controls &amp; Ad blocker</string>
-    <string name="toolbar_extensions">Extensions &amp; Userscripts</string>
+    <string name="nav_tabs">Open tabs</string>
+    <string name="nav_new_tab">New Tab</string>
+    <string name="nav_new_incognito_tab">New Incognito Tab</string>
+    <string name="toolbar_shield">Site Shield &amp; Controls</string>
     <string name="toolbar_bookmarks">Bookmarks</string>
+    <string name="toolbar_history">History</string>
     <string name="toolbar_downloads">Downloads</string>
-    <string name="toolbar_project_studio">APK Build &amp; ZIP Export</string>
     <string name="toolbar_menu">Browser menu</string>
     <string name="address_placeholder">Search %1$s or type a URL</string>
 
-    <!-- Settings Sections (Phase 4) -->
+    <!-- Redesigned Three-Dot Menu -->
+    <string name="menu_desktop_site">Desktop site</string>
+    <string name="menu_mobile_site">Mobile site</string>
+    <string name="menu_bookmark_add">Bookmark page</string>
+    <string name="menu_bookmark_saved">Bookmarked</string>
+    <string name="menu_zoom_label">Page zoom</string>
+    <string name="menu_zoom_out">Zoom out</string>
+    <string name="menu_zoom_in">Zoom in</string>
+    <string name="menu_fullscreen">Full screen</string>
+    <string name="menu_pip">Floating window</string>
+    <string name="menu_theme_prefix">Theme: %1$s</string>
+    <string name="menu_settings">Settings</string>
+
+    <!-- Settings Sections -->
     <string name="settings_title">Browser Settings</string>
     <string name="settings_section_search">Search</string>
     <string name="settings_section_privacy">Privacy and Ad blocking</string>
-    <string name="settings_section_extensions">Extensions</string>
-    <string name="settings_section_engine">Engine</string>
+    <string name="settings_section_performance">Performance &amp; Compatibility</string>
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_section_about">About</string>
+    <string name="settings_trim_ram_title">Optimize Memory Now</string>
+    <string name="settings_trim_ram_subtitle">Suspend inactive background tabs to free RAM</string>
+    <string name="settings_trim_ram_done">Background tab memory optimized</string>
 
-    <!-- Search Settings (Phase 1) -->
+    <!-- Search Settings -->
     <string name="search_custom_template_label">Custom search URL template (must include %s)</string>
     <string name="search_preview_label">Final URL preview:</string>
     <string name="search_selected_text_action">Search with %1$s</string>
 
-    <!-- Ad Blocker & Site Controls (Phase 2) -->
+    <!-- Ad Blocker & Site Controls -->
     <string name="site_controls_title">Site Shield &amp; Controls</string>
     <string name="adblock_global_label">Built-in Ad &amp; Tracker Blocker</string>
     <string name="adblock_site_blocked">Ads blocked on this site</string>
@@ -64,7 +81,7 @@
     <string name="adblock_last_updated">Last updated: %1$s</string>
     <string name="adblock_never_updated">Bundled lists active (not synced yet)</string>
 
-    <!-- Dark Mode (Phase 6A) -->
+    <!-- Dark Mode -->
     <string name="theme_amoled_black">AMOLED Black (#000000 in Dark mode)</string>
     <string name="theme_web_dark_mode">Dark mode for websites</string>
     <string name="theme_scheduled_dark">Schedule Dark mode (hours)</string>
@@ -72,11 +89,19 @@
     <string name="site_theme_dark">Dark here</string>
     <string name="site_theme_light">Light here</string>
 
-    <!-- Extensions & Add-ons (Phase 3) -->
-    <string name="extensions_title">Extensions &amp; Add-ons</string>
-    <string name="extensions_chrome_notice">Chrome Web Store extensions are not supported on Android. Use the Firefox add-on version or a userscript.</string>
-    <string name="extensions_tab_userscripts">Userscripts (.user.js)</string>
-    <string name="extensions_tab_firefox_addons">Firefox Add-ons (AMO)</string>
+    <!-- Loading, No Internet & Network Error Pages -->
+    <string name="page_loading_title">Loading page…</string>
+    <string name="page_loading_cancel">Stop loading</string>
+    <string name="error_no_internet_title">You\'re offline</string>
+    <string name="error_no_internet_subtitle">No active Wi-Fi or mobile data connection was detected. Reconnect and try again.</string>
+    <string name="error_no_internet_tips">Check Wi-Fi or mobile data, disable Airplane mode, or verify your router connection.</string>
+    <string name="error_timeout_title">This site took too long to respond</string>
+    <string name="error_timeout_subtitle">The server timed out before sending data (ERR_TIMED_OUT). Your connection may be slow or the site may be busy.</string>
+    <string name="error_host_title">Page not found</string>
+    <string name="error_network_title">Unable to load page</string>
+    <string name="error_action_retry">Try again</string>
+    <string name="error_action_home">Go to homepage</string>
+    <string name="error_action_search_web">Search the web instead</string>
 
     <!-- WebView Renderer Stability & Compatibility -->
     <string name="renderer_crashed_title">Webpage Renderer Stopped</string>

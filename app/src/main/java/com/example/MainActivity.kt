@@ -16,7 +16,6 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.util.Rational
 import android.view.ActionMode
@@ -37,7 +36,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -45,14 +43,12 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.akash.desktopbrowser.data.ProjectExportRepository
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.security.SecurityUtils
 import com.akash.desktopbrowser.ui.screens.BrowserScreen
 import com.akash.desktopbrowser.viewmodel.BrowserViewModel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import java.io.File
 
 class MainActivity : FragmentActivity() {
 
@@ -97,14 +93,6 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private val openUserscriptLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            viewModel.installUserscriptFromUri(uri)
-        }
-    }
-
     private val voiceSearchLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -114,14 +102,6 @@ class MainActivity : FragmentActivity() {
             if (!spoken.isNullOrBlank()) {
                 viewModel.navigateFromAddressBar(spoken)
             }
-        }
-    }
-
-    private val exportZipDocumentLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri: Uri? ->
-        if (uri != null) {
-            viewModel.handleZipSavedToUri(uri)
         }
     }
 
@@ -199,11 +179,6 @@ class MainActivity : FragmentActivity() {
                 viewModel = viewModel,
                 isInPictureInPicture = isInPictureInPictureState,
                 onVoiceSearch = { launchVoiceSearch() },
-                onPickUserscriptFile = {
-                    openUserscriptLauncher.launch(
-                        arrayOf("application/javascript", "text/javascript", "text/plain", "*/*")
-                    )
-                },
                 onMinimizeWindow = { moveTaskToBack(true) },
                 onEnterPipMode = { enterPipWindow() },
                 onSetImmersiveFullscreen = { enabled ->
@@ -214,11 +189,6 @@ class MainActivity : FragmentActivity() {
                     viewModel.performClearOnExitIfEnabled()
                     finishAndRemoveTask()
                 },
-                onRequestExportZip = {
-                    exportZipDocumentLauncher.launch(ProjectExportRepository.EXPORT_ZIP_FILE_NAME)
-                },
-                onShareExportZip = { file -> shareProjectZip(file) },
-                onOpenCompiledApk = { file -> openApkFile(file) },
                 onEffectiveThemeChanged = { dark -> applyEdgeToEdgeTheme(dark) }
             )
         }
@@ -443,35 +413,15 @@ class MainActivity : FragmentActivity() {
         val uri = incoming?.data ?: return
         val dataUrl = uri.toString()
         val scheme = uri.scheme?.lowercase().orEmpty()
-        val isUserScriptContent = scheme == "content" && isUserScriptContentUri(uri)
 
-        if (!SecurityUtils.validateIncomingExternalIntentUrl(dataUrl, isUserScriptContentUri = isUserScriptContent)) {
+        if (!SecurityUtils.validateIncomingExternalIntentUrl(dataUrl, isUserScriptContentUri = false)) {
             Toast.makeText(this, "Blocked unsafe external URL", Toast.LENGTH_SHORT).show()
             return
         }
 
-        when {
-            dataUrl.endsWith(".user.js", ignoreCase = true) && scheme == "https" -> {
-                viewModel.installUserscriptFromUrl(dataUrl)
-            }
-            scheme == "content" && isUserScriptContent -> {
-                viewModel.installUserscriptFromUri(uri)
-            }
-            scheme == "http" || scheme == "https" -> {
-                viewModel.openNewTab(url = dataUrl, isIncognito = false)
-            }
+        if (scheme == "http" || scheme == "https") {
+            viewModel.openNewTab(url = dataUrl, isIncognito = false)
         }
-    }
-
-    private fun isUserScriptContentUri(uri: Uri): Boolean {
-        val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
-        if (mime.contains("javascript") || mime == "text/plain") return true
-        val displayName = runCatching {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
-        }.getOrNull().orEmpty()
-        return displayName.endsWith(".user.js", ignoreCase = true)
     }
 
     private fun launchVoiceSearch() {
@@ -487,38 +437,6 @@ class MainActivity : FragmentActivity() {
                 )
             }
             voiceSearchLauncher.launch(speechIntent)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun shareProjectZip(file: File) {
-        try {
-            val uri = FileProvider.getUriForFile(
-                this,
-                "$packageName.fileprovider",
-                file
-            )
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/zip"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, ProjectExportRepository.EXPORT_ZIP_FILE_NAME)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(shareIntent, "Export AKASH Desktop Browser Project ZIP"))
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun openApkFile(file: File) {
-        try {
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (intent.resolveActivity(packageManager) != null) {
-                startActivity(intent)
-            }
         } catch (_: Exception) {
         }
     }

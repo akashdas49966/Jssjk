@@ -3,6 +3,10 @@ package com.akash.desktopbrowser.ui.screens
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -31,15 +35,17 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -59,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -69,15 +76,17 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.akash.desktopbrowser.adblock.TabAdBlockStats
 import com.akash.desktopbrowser.model.BrowserConstants
-import com.akash.desktopbrowser.model.BrowserTab
+import com.akash.desktopbrowser.model.NetworkErrorKind
 import com.akash.desktopbrowser.ui.components.AddShortcutDialog
 import com.akash.desktopbrowser.ui.components.ApkInstallConfirmDialog
 import com.akash.desktopbrowser.ui.components.AppLockOverlay
@@ -87,18 +96,17 @@ import com.akash.desktopbrowser.ui.components.BrowserTabBar
 import com.akash.desktopbrowser.ui.components.BrowserToolbar
 import com.akash.desktopbrowser.ui.components.ClearBrowsingDataDialog
 import com.akash.desktopbrowser.ui.components.CloseConfirmDialog
+import com.akash.desktopbrowser.ui.components.CompactBottomNavBar
 import com.akash.desktopbrowser.ui.components.CustomizeHomepageDialog
 import com.akash.desktopbrowser.ui.components.DesktopBookmarkBar
 import com.akash.desktopbrowser.ui.components.DesktopHomepage
 import com.akash.desktopbrowser.ui.components.DownloadsManagerDialog
 import com.akash.desktopbrowser.ui.components.EditBookmarkDialog
-import com.akash.desktopbrowser.ui.components.ExtensionsAndAddonsScreen
 import com.akash.desktopbrowser.ui.components.ExternalSchemeConfirmDialog
 import com.akash.desktopbrowser.ui.components.GoogleAppsLauncherDialog
 import com.akash.desktopbrowser.ui.components.HistoryManagerDialog
 import com.akash.desktopbrowser.ui.components.HttpsOnlyWarningPage
 import com.akash.desktopbrowser.ui.components.IncognitoDisclosureDialog
-import com.akash.desktopbrowser.ui.components.ProjectExportStudio
 import com.akash.desktopbrowser.ui.components.RiskyDownloadConfirmDialog
 import com.akash.desktopbrowser.ui.components.SafeBrowsingWarningPage
 import com.akash.desktopbrowser.ui.components.SecurityStatusDialog
@@ -107,31 +115,24 @@ import com.akash.desktopbrowser.ui.components.SitePermissionPromptDialog
 import com.akash.desktopbrowser.ui.components.SitePermissionsDialog
 import com.akash.desktopbrowser.ui.components.SslErrorWarningPage
 import com.akash.desktopbrowser.ui.components.TabSearchDialog
-import com.akash.desktopbrowser.ui.components.UserscriptConnectConfirmDialog
-import com.akash.desktopbrowser.ui.components.UserscriptUpdateReviewDialog
 import com.akash.desktopbrowser.ui.theme.AkashDesktopTheme
+import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
 import com.akash.desktopbrowser.viewmodel.BrowserModal
 import com.akash.desktopbrowser.viewmodel.BrowserViewModel
-import com.akash.desktopbrowser.viewmodel.StudioPanel
 import com.akash.desktopbrowser.viewmodel.WindowControlsStateHelper
 import com.example.R
 import kotlinx.coroutines.delay
-import java.io.File
 
 @Composable
 fun BrowserScreen(
     viewModel: BrowserViewModel,
     isInPictureInPicture: Boolean,
     onVoiceSearch: () -> Unit,
-    onPickUserscriptFile: () -> Unit,
     onMinimizeWindow: () -> Unit,
     onEnterPipMode: () -> Unit,
     onSetImmersiveFullscreen: (Boolean) -> Unit,
     onExitApp: () -> Unit,
-    onRequestExportZip: () -> Unit,
-    onShareExportZip: (File) -> Unit,
-    onOpenCompiledApk: (File) -> Unit,
     onEffectiveThemeChanged: (Boolean) -> Unit
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -151,7 +152,6 @@ fun BrowserScreen(
     val editingBookmark by viewModel.editingBookmark.collectAsStateWithLifecycle()
     val customBg by viewModel.customHomepageBg.collectAsStateWithLifecycle()
     val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
-    val studioState by viewModel.studioState.collectAsStateWithLifecycle()
 
     val windowControls by viewModel.windowControls.collectAsStateWithLifecycle()
     val addressFocusTick by viewModel.addressFocusTick.collectAsStateWithLifecycle()
@@ -162,20 +162,10 @@ fun BrowserScreen(
     val isUpdatingFilters by viewModel.isUpdatingFilters.collectAsStateWithLifecycle()
     val loadedFilterRuleCount by viewModel.loadedFilterRuleCount.collectAsStateWithLifecycle()
 
-    val userscripts by viewModel.userscripts.collectAsStateWithLifecycle()
-    val installedAddons by viewModel.installedAddons.collectAsStateWithLifecycle()
-    val amoAddons by viewModel.amoAddons.collectAsStateWithLifecycle()
-    val isSearchingAddons by viewModel.isSearchingAddons.collectAsStateWithLifecycle()
-    val pendingUserscriptInstall by viewModel.pendingUserscriptInstall.collectAsStateWithLifecycle()
-    val pendingUserscriptUpdates by viewModel.pendingUserscriptUpdates.collectAsStateWithLifecycle()
-    val editingUserscript by viewModel.editingUserscript.collectAsStateWithLifecycle()
-    val pendingAddonInstall by viewModel.pendingAddonInstall.collectAsStateWithLifecycle()
-
     val pendingExternalScheme by viewModel.pendingExternalSchemePrompt.collectAsStateWithLifecycle()
     val pendingSitePermission by viewModel.pendingSitePermissionPrompt.collectAsStateWithLifecycle()
     val pendingRiskyDownload by viewModel.pendingRiskyDownload.collectAsStateWithLifecycle()
     val pendingApkInstall by viewModel.pendingApkInstall.collectAsStateWithLifecycle()
-    val pendingConnectPrompt by viewModel.pendingConnectPrompt.collectAsStateWithLifecycle()
     val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
     val requiresIncognitoUnlock by viewModel.requiresIncognitoUnlock.collectAsStateWithLifecycle()
 
@@ -355,6 +345,8 @@ fun BrowserScreen(
                             searchEngineName = settings.searchEngine.displayName,
                             isBookmarked = isCurrentBookmarked,
                             isCompactChrome = windowControls.shouldUseCompactChrome,
+                            isFullscreen = windowControls.isFullscreen,
+                            themeMode = settings.themeMode,
                             blockedCount = currentTabStats.blockedCount,
                             adBlockActiveForSite = effectiveAdBlockOnSite,
                             suggestions = suggestions,
@@ -375,14 +367,16 @@ fun BrowserScreen(
                             onToggleDesktopMode = viewModel::toggleDesktopMode,
                             onZoomIn = { viewModel.adjustZoom(+10) },
                             onZoomOut = { viewModel.adjustZoom(-10) },
+                            onNewTab = { viewModel.openNewTab(isIncognito = isIncognitoActive) },
+                            onOpenIncognitoTab = { viewModel.openNewTab(isIncognito = true) },
                             onOpenSiteControls = { viewModel.openModal(BrowserModal.SITE_CONTROLS) },
-                            onOpenExtensions = { viewModel.openModal(BrowserModal.EXTENSIONS) },
                             onOpenBookmarks = { viewModel.openModal(BrowserModal.BOOKMARKS) },
                             onOpenHistory = { viewModel.openModal(BrowserModal.HISTORY) },
                             onOpenDownloads = { viewModel.openModal(BrowserModal.DOWNLOADS) },
-                            onOpenIncognitoTab = { viewModel.openNewTab(isIncognito = true) },
+                            onFullscreenToggle = viewModel::toggleFullscreen,
+                            onEnterPipMode = onEnterPipMode,
+                            onCycleTheme = viewModel::cycleThemeMode,
                             onOpenSettings = { viewModel.openModal(BrowserModal.SETTINGS) },
-                            onOpenProjectStudio = { viewModel.openProjectStudio(StudioPanel.OVERVIEW) },
                             onSecurityBadgeClick = { viewModel.openModal(BrowserModal.SECURITY_INFO) }
                         )
 
@@ -422,8 +416,7 @@ fun BrowserScreen(
                                     onDeleteShortcut = viewModel::deleteShortcut,
                                     onOpenCustomize = { viewModel.openModal(BrowserModal.CUSTOMIZE_HOMEPAGE) },
                                     onOpenGoogleApps = { viewModel.openModal(BrowserModal.GOOGLE_APPS) },
-                                    onOpenIncognitoInfo = { viewModel.openModal(BrowserModal.INCOGNITO_INFO) },
-                                    onOpenProjectStudio = { viewModel.openProjectStudio(StudioPanel.OVERVIEW) }
+                                    onOpenIncognitoInfo = { viewModel.openModal(BrowserModal.INCOGNITO_INFO) }
                                 )
                             }
 
@@ -468,12 +461,39 @@ fun BrowserScreen(
                             }
 
                             !current.errorMessage.isNullOrBlank() -> {
-                                BlockedErrorPage(
-                                    title = "Unable to Load Webpage",
-                                    message = current.errorMessage,
-                                    onGoHome = viewModel::goHome,
-                                    onReload = viewModel::refreshOrStop
-                                )
+                                val targetUrl = current.failingUrl ?: current.url
+                                when (current.networkErrorKind) {
+                                    NetworkErrorKind.NO_INTERNET -> NoInternetPage(
+                                        failingUrl = targetUrl,
+                                        onRetry = viewModel::refreshOrStop,
+                                        onGoHome = viewModel::goHome
+                                    )
+                                    NetworkErrorKind.TIMED_OUT -> TimeoutErrorPage(
+                                        failingUrl = targetUrl,
+                                        errorMessage = current.errorMessage,
+                                        onRetry = viewModel::refreshOrStop,
+                                        onGoHome = viewModel::goHome
+                                    )
+                                    else -> NetworkErrorPage(
+                                        errorKind = current.networkErrorKind,
+                                        failingUrl = targetUrl,
+                                        errorMessage = current.errorMessage,
+                                        errorCode = current.networkErrorCode,
+                                        onRetry = viewModel::refreshOrStop,
+                                        onSearchWeb = if (current.networkErrorKind == NetworkErrorKind.HOST_NOT_FOUND) {
+                                            {
+                                                val hostQuery = runCatching { Uri.parse(targetUrl).host }
+                                                    .getOrNull()
+                                                    ?.takeIf { it.isNotBlank() }
+                                                    ?: targetUrl
+                                                viewModel.navigateFromAddressBar(hostQuery)
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onGoHome = viewModel::goHome
+                                    )
+                                }
                             }
 
                             else -> {
@@ -481,6 +501,22 @@ fun BrowserScreen(
                                     AndroidView(
                                         factory = { viewModel.getOrCreateActiveWebView(current) },
                                         modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+
+                                val showLoadingOverlay = current.isLoading &&
+                                    !current.hasCommittedContent &&
+                                    current.url != BrowserConstants.HOME_URL
+
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = showLoadingOverlay,
+                                    enter = fadeIn(tween(150)),
+                                    exit = fadeOut(tween(220))
+                                ) {
+                                    PageLoadingOverlay(
+                                        url = current.url,
+                                        progress = current.progress,
+                                        onCancel = viewModel::refreshOrStop
                                     )
                                 }
                             }
@@ -512,7 +548,7 @@ fun BrowserScreen(
                             }
                         }
 
-                        // Fullscreen floating reveal zone + auto-hiding Exit Full Screen pill (Phase 6B.4)
+                        // Fullscreen floating reveal zone + auto-hiding Exit Full Screen pill
                         if (windowControls.isFullscreen && !isInPictureInPicture) {
                             Box(
                                 modifier = Modifier
@@ -549,7 +585,7 @@ fun BrowserScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.FullscreenExit,
+                                            imageVector = AppIcons.FullscreenExit(),
                                             contentDescription = stringResource(R.string.window_ctrl_exit_fullscreen),
                                             tint = palette.accentBlue,
                                             modifier = Modifier.size(18.dp)
@@ -566,76 +602,41 @@ fun BrowserScreen(
                             }
                         }
                     }
+
+                    if (showChrome && windowControls.shouldUseCompactChrome) {
+                        val bottomTab = activeTab
+                        val canGoBack = bottomTab?.canGoBack == true ||
+                            (bottomTab != null && bottomTab.url != BrowserConstants.HOME_URL)
+                        CompactBottomNavBar(
+                            canGoBack = canGoBack,
+                            canGoForward = bottomTab?.canGoForward == true,
+                            tabCount = tabs.size,
+                            onBack = { viewModel.goBack() },
+                            onForward = { viewModel.goForward() },
+                            onHome = { viewModel.goHome() },
+                            onShowTabs = { viewModel.openModal(BrowserModal.TAB_SEARCH) },
+                            onNewTab = { viewModel.openNewTab(isIncognito = isIncognitoActive) }
+                        )
+                    }
                 }
 
                 if (!isInPictureInPicture) {
-                    when (activeModal) {
-                        BrowserModal.SETTINGS -> BrowserSettingsScreen(
+                    if (activeModal == BrowserModal.SETTINGS) {
+                        BrowserSettingsScreen(
                             settings = settings,
                             filterLists = filterLists,
                             isUpdatingFilters = isUpdatingFilters,
                             loadedFilterRuleCount = loadedFilterRuleCount,
                             onValidateCustomSearch = viewModel::validateCustomSearchTemplate,
                             onUpdateSettings = viewModel::updateSettings,
-                            onSetBrowserEngine = viewModel::setBrowserEngine,
                             onUpdateFiltersNow = viewModel::updateAdBlockFiltersNow,
                             onApplyCustomAdBlockRules = viewModel::updateCustomAdBlockRules,
                             onClearSiteData = viewModel::clearWebCacheAndCookies,
                             onOpenClearBrowsingData = { viewModel.openModal(BrowserModal.CLEAR_BROWSING_DATA) },
                             onOpenSitePermissions = { viewModel.openModal(BrowserModal.SITE_PERMISSIONS) },
                             onTrimMemory = viewModel::onTrimMemory,
-                            onOpenExtensions = { viewModel.openModal(BrowserModal.EXTENSIONS) },
-                            onOpenProjectStudio = { viewModel.openProjectStudio(StudioPanel.OVERVIEW) },
                             onDismiss = { viewModel.openModal(BrowserModal.NONE) }
                         )
-
-                        BrowserModal.EXTENSIONS -> ExtensionsAndAddonsScreen(
-                            userscripts = userscripts,
-                            installedAddons = installedAddons,
-                            amoResults = amoAddons,
-                            isSearchingAddons = isSearchingAddons,
-                            browserEngineType = settings.browserEngineType,
-                            pendingUserscript = pendingUserscriptInstall,
-                            editingUserscript = editingUserscript,
-                            pendingAddon = pendingAddonInstall,
-                            onInstallFromUrl = viewModel::installUserscriptFromUrl,
-                            onPickLocalUserscriptFile = onPickUserscriptFile,
-                            onPrepareFromCode = viewModel::prepareUserscriptFromCode,
-                            onConfirmInstallUserscript = viewModel::confirmInstallUserscript,
-                            onDismissPendingUserscript = viewModel::dismissPendingUserscript,
-                            onOpenEditUserscript = viewModel::openEditUserscript,
-                            onSaveEditedUserscript = viewModel::saveEditedUserscript,
-                            onToggleUserscript = viewModel::toggleUserscriptEnabled,
-                            onDeleteUserscript = viewModel::deleteUserscript,
-                            onCheckUserscriptUpdates = viewModel::checkForUserscriptUpdates,
-                            onSearchFirefoxAddons = viewModel::searchFirefoxAddons,
-                            onRequestInstallAddon = viewModel::requestInstallAddon,
-                            onConfirmInstallAddon = viewModel::confirmInstallAddon,
-                            onDismissPendingAddon = viewModel::dismissPendingAddon,
-                            onToggleAddonEnabled = viewModel::toggleAddonEnabled,
-                            onUninstallAddon = viewModel::uninstallAddon,
-                            onOpenUrl = viewModel::navigateToUrl,
-                            onDismiss = { viewModel.openModal(BrowserModal.NONE) }
-                        )
-
-                        BrowserModal.PROJECT_STUDIO -> ProjectExportStudio(
-                            state = studioState,
-                            onPreviewProject = { viewModel.previewProjectFiles(openPanel = true) },
-                            onSelectFile = viewModel::selectPreviewFile,
-                            onValidateProject = viewModel::validateProjectArchive,
-                            onExportProjectZip = onRequestExportZip,
-                            onShareProjectZip = {
-                                viewModel.prepareShareableZip(onShareExportZip)
-                            },
-                            onBuildDebugApk = { viewModel.runApkBuildAction(isRelease = false) },
-                            onBuildReleaseApk = { viewModel.runApkBuildAction(isRelease = true) },
-                            onDownloadApk = { viewModel.checkApkDownloadAction(onOpenCompiledApk) },
-                            onViewBuildLogs = { viewModel.setStudioPanel(StudioPanel.LOGS) },
-                            onSelectPanel = viewModel::setStudioPanel,
-                            onDismiss = { viewModel.openModal(BrowserModal.NONE) }
-                        )
-
-                        else -> Unit
                     }
                 }
             }
@@ -776,9 +777,7 @@ fun BrowserScreen(
                 )
 
                 BrowserModal.NONE,
-                BrowserModal.SETTINGS,
-                BrowserModal.EXTENSIONS,
-                BrowserModal.PROJECT_STUDIO -> Unit
+                BrowserModal.SETTINGS -> Unit
             }
 
             pendingExternalScheme?.let { prompt ->
@@ -812,22 +811,6 @@ fun BrowserScreen(
                     onDismiss = viewModel::dismissApkInstall
                 )
             }
-
-            pendingConnectPrompt?.let { prompt ->
-                UserscriptConnectConfirmDialog(
-                    prompt = prompt,
-                    onAllow = { viewModel.resolveUserscriptConnect(allow = true) },
-                    onDeny = { viewModel.resolveUserscriptConnect(allow = false) }
-                )
-            }
-
-            pendingUserscriptUpdates.firstOrNull()?.let { update ->
-                UserscriptUpdateReviewDialog(
-                    update = update,
-                    onApprove = { viewModel.approveUserscriptUpdate(update) },
-                    onSkip = { viewModel.dismissUserscriptUpdate(update.existing.id) }
-                )
-            }
         }
 
         if (isAppLocked) {
@@ -845,42 +828,349 @@ fun BrowserScreen(
 }
 
 @Composable
-private fun BlockedErrorPage(
+private fun PageLoadingOverlay(
+    url: String,
+    progress: Int,
+    onCancel: () -> Unit
+) {
+    val palette = LocalChromePalette.current
+    val hostLabel = remember(url) {
+        runCatching { Uri.parse(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: url
+    }
+    val pulseTransition = rememberInfiniteTransition(label = "loading_skeleton")
+    val shimmerAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "skeleton_alpha"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.activeTabBackground)
+            .padding(24.dp)
+            .testTag("page_loading_overlay"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = palette.accentBlue.copy(alpha = 0.12f),
+                modifier = Modifier.size(56.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.6.dp,
+                        color = palette.accentBlue
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.page_loading_title),
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp,
+                color = palette.primaryText,
+                textAlign = TextAlign.Center
+            )
+
+            Text(
+                text = hostLabel,
+                fontSize = 13.sp,
+                color = palette.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+
+            LinearProgressIndicator(
+                progress = { (progress.coerceIn(8, 100) / 100f) },
+                modifier = Modifier
+                    .fillMaxWidth(0.72f)
+                    .height(4.dp),
+                color = palette.accentBlue,
+                trackColor = palette.dividerColor.copy(alpha = 0.4f)
+            )
+
+            // Subtle skeleton preview bars so screen never looks blank or broken
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.surfaceCard.copy(alpha = shimmerAlpha),
+                border = BorderStroke(1.dp, palette.dividerColor.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.65f)
+                            .height(10.dp)
+                            .background(palette.dividerColor.copy(alpha = shimmerAlpha), RoundedCornerShape(5.dp))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .background(palette.dividerColor.copy(alpha = shimmerAlpha * 0.85f), RoundedCornerShape(4.dp))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.82f)
+                            .height(8.dp)
+                            .background(palette.dividerColor.copy(alpha = shimmerAlpha * 0.7f), RoundedCornerShape(4.dp))
+                    )
+                }
+            }
+
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("loading_stop_button")
+            ) {
+                Text(stringResource(R.string.page_loading_cancel), color = palette.secondaryText)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoInternetPage(
+    failingUrl: String,
+    onRetry: () -> Unit,
+    onGoHome: () -> Unit
+) {
+    val palette = LocalChromePalette.current
+    ErrorScaffoldCard(
+        icon = AppIcons.WifiOff(),
+        iconTint = palette.accentBlue,
+        title = stringResource(R.string.error_no_internet_title),
+        subtitle = stringResource(R.string.error_no_internet_subtitle),
+        detailText = stringResource(R.string.error_no_internet_tips),
+        urlPreview = failingUrl,
+        badgeText = "OFFLINE",
+        onRetry = onRetry,
+        onGoHome = onGoHome,
+        cardTestTag = "error_no_internet_page"
+    )
+}
+
+@Composable
+private fun TimeoutErrorPage(
+    failingUrl: String,
+    errorMessage: String,
+    onRetry: () -> Unit,
+    onGoHome: () -> Unit
+) {
+    val palette = LocalChromePalette.current
+    ErrorScaffoldCard(
+        icon = AppIcons.Timer(),
+        iconTint = palette.dangerRed,
+        title = stringResource(R.string.error_timeout_title),
+        subtitle = stringResource(R.string.error_timeout_subtitle),
+        detailText = errorMessage,
+        urlPreview = failingUrl,
+        badgeText = "net::ERR_TIMED_OUT",
+        onRetry = onRetry,
+        onGoHome = onGoHome,
+        cardTestTag = "error_timeout_page"
+    )
+}
+
+@Composable
+private fun NetworkErrorPage(
+    errorKind: NetworkErrorKind,
+    failingUrl: String,
+    errorMessage: String,
+    errorCode: Int?,
+    onRetry: () -> Unit,
+    onSearchWeb: (() -> Unit)?,
+    onGoHome: () -> Unit
+) {
+    val palette = LocalChromePalette.current
+    val titleRes = if (errorKind == NetworkErrorKind.HOST_NOT_FOUND) {
+        R.string.error_host_title
+    } else {
+        R.string.error_network_title
+    }
+    val codeLabel = when (errorKind) {
+        NetworkErrorKind.HOST_NOT_FOUND -> "net::ERR_NAME_NOT_RESOLVED"
+        NetworkErrorKind.CONNECTION_FAILED -> "net::ERR_CONNECTION_FAILED"
+        else -> errorCode?.let { "ERROR ($it)" }
+    }
+    ErrorScaffoldCard(
+        icon = AppIcons.ErrorOutline(),
+        iconTint = palette.dangerRed,
+        title = stringResource(titleRes),
+        subtitle = errorMessage,
+        detailText = null,
+        urlPreview = failingUrl,
+        badgeText = codeLabel,
+        onRetry = onRetry,
+        onSearchWeb = onSearchWeb,
+        onGoHome = onGoHome,
+        cardTestTag = "error_network_page"
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ErrorScaffoldCard(
+    icon: ImageVector,
+    iconTint: androidx.compose.ui.graphics.Color,
     title: String,
-    message: String,
+    subtitle: String,
+    detailText: String?,
+    urlPreview: String,
+    badgeText: String?,
+    onRetry: () -> Unit,
     onGoHome: () -> Unit,
-    onReload: () -> Unit
+    cardTestTag: String,
+    onSearchWeb: (() -> Unit)? = null
 ) {
     val palette = LocalChromePalette.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .background(palette.activeTabBackground)
+            .padding(24.dp)
+            .testTag(cardTestTag),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = palette.toolbarBackground,
+            tonalElevation = 2.dp,
+            border = BorderStroke(1.dp, palette.dividerColor.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
         ) {
-            Icon(
-                imageVector = Icons.Default.ErrorOutline,
-                contentDescription = title,
-                tint = palette.dangerRed,
-                modifier = Modifier.size(48.dp)
-            )
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = palette.primaryText)
-            Text(
-                text = message,
-                fontSize = 13.sp,
-                color = palette.secondaryText,
-                textAlign = TextAlign.Center
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onGoHome) { Text("Back to Homepage") }
-                Button(onClick = onReload) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Retry")
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = iconTint.copy(alpha = 0.12f),
+                    modifier = Modifier.size(64.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = title,
+                            tint = iconTint,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = title,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp,
+                    color = palette.primaryText,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = subtitle,
+                    fontSize = 13.5.sp,
+                    color = palette.secondaryText,
+                    textAlign = TextAlign.Center
+                )
+
+                if (urlPreview.isNotBlank() && urlPreview != BrowserConstants.HOME_URL) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.surfaceCard,
+                        border = BorderStroke(1.dp, palette.dividerColor.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = urlPreview,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                color = palette.primaryText,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!badgeText.isNullOrBlank()) {
+                                Text(
+                                    text = badgeText,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = iconTint
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!detailText.isNullOrBlank() && detailText != subtitle) {
+                    Text(
+                        text = detailText,
+                        fontSize = 12.sp,
+                        color = palette.secondaryText,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Spacer(Modifier.height(4.dp))
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onRetry,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("error_retry_button")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.error_action_retry))
+                    }
+
+                    if (onSearchWeb != null) {
+                        OutlinedButton(
+                            onClick = onSearchWeb,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("error_search_web_button")
+                        ) {
+                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.error_action_search_web))
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onGoHome,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("error_home_button")
+                    ) {
+                        Text(stringResource(R.string.error_action_home))
+                    }
                 }
             }
         }
@@ -918,7 +1208,7 @@ private fun RendererTerminatedPage(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.WarningAmber,
+                    imageVector = Icons.Default.Warning,
                     contentDescription = stringResource(R.string.renderer_crashed_title),
                     tint = palette.dangerRed,
                     modifier = Modifier.size(48.dp)
@@ -968,7 +1258,7 @@ private fun RendererTerminatedPage(
                             .heightIn(min = 48.dp)
                             .testTag("renderer_go_home_button")
                     ) {
-                        Text("Back to Homepage")
+                        Text(stringResource(R.string.error_action_home))
                     }
                 }
             }
@@ -1004,7 +1294,7 @@ private fun RendererUnresponsiveBanner(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.WarningAmber,
+                    imageVector = Icons.Default.Warning,
                     contentDescription = stringResource(R.string.renderer_unresponsive_msg),
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(20.dp)

@@ -24,15 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.GppBad
-import androidx.compose.material.icons.filled.Http
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,14 +56,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.akash.desktopbrowser.data.SitePermissionEntity
-import com.akash.desktopbrowser.extension.PendingUserscriptUpdate
 import com.akash.desktopbrowser.model.DownloadItem
 import com.akash.desktopbrowser.model.HistoryClearRange
 import com.akash.desktopbrowser.security.SecurityUtils
+import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
 import com.akash.desktopbrowser.viewmodel.RiskyDownloadPrompt
 import com.akash.desktopbrowser.viewmodel.SitePermissionPrompt
-import com.akash.desktopbrowser.viewmodel.UserscriptConnectPrompt
 
 /**
  * Tapjacking defense: prevents security-sensitive dialogs and warning controls
@@ -116,7 +108,7 @@ fun HttpsOnlyWarningPage(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Http,
+                    imageVector = AppIcons.Http(),
                     contentDescription = "HTTPS Unavailable",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(48.dp)
@@ -192,7 +184,7 @@ fun SafeBrowsingWarningPage(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.GppBad,
+                    imageVector = AppIcons.GppBad(),
                     contentDescription = "Safe Browsing Warning",
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(52.dp)
@@ -267,7 +259,7 @@ fun SslErrorWarningPage(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.WarningAmber,
+                    imageVector = AppIcons.ErrorOutline(),
                     contentDescription = "Certificate Error",
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(48.dp)
@@ -358,7 +350,7 @@ fun AppLockOverlay(
                 modifier = Modifier.widthIn(max = 400.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Fingerprint,
+                    imageVector = AppIcons.Fingerprint(),
                     contentDescription = "Locked",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(64.dp)
@@ -404,7 +396,7 @@ fun ExternalSchemeConfirmDialog(
     ApplyTapjackingFilter()
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.Security, contentDescription = null) },
+        icon = { Icon(AppIcons.Security(), contentDescription = null) },
         title = { Text("Open External App?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -452,7 +444,7 @@ fun SitePermissionPromptDialog(
 
     AlertDialog(
         onDismissRequest = { onDecision(false, false) },
-        icon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null) },
+        icon = { Icon(AppIcons.AdminShield(), contentDescription = null) },
         title = { Text("Site Permission Request") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -504,7 +496,7 @@ fun RiskyDownloadConfirmDialog(
     ApplyTapjackingFilter()
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+        icon = { Icon(AppIcons.ErrorOutline(), contentDescription = null, tint = MaterialTheme.colorScheme.error) },
         title = { Text("Confirm File Download") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -541,7 +533,7 @@ fun ApkInstallConfirmDialog(
     ApplyTapjackingFilter()
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+        icon = { Icon(AppIcons.ErrorOutline(), contentDescription = null, tint = MaterialTheme.colorScheme.error) },
         title = { Text("Install Android Package (.apk)?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -563,79 +555,6 @@ fun ApkInstallConfirmDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-@Composable
-fun UserscriptUpdateReviewDialog(
-    update: PendingUserscriptUpdate,
-    onApprove: () -> Unit,
-    onSkip: () -> Unit
-) {
-    ApplyTapjackingFilter()
-    AlertDialog(
-        onDismissRequest = onSkip,
-        icon = { Icon(Icons.Default.Security, contentDescription = null) },
-        title = { Text("Review Userscript Update") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 300.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "${update.existing.name}",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-                Text(
-                    text = update.diffSummary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-                if (update.candidate.metadata.grants.isNotEmpty()) {
-                    HorizontalDivider()
-                    Text("Grants in new version:", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                    update.candidate.metadata.grants.forEach { g ->
-                        Text("• $g", fontSize = 11.sp)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = onApprove) { Text("Approve Update") }
-        },
-        dismissButton = {
-            TextButton(onClick = onSkip) { Text("Skip") }
-        }
-    )
-}
-
-@Composable
-fun UserscriptConnectConfirmDialog(
-    prompt: UserscriptConnectPrompt,
-    onAllow: () -> Unit,
-    onDeny: () -> Unit
-) {
-    ApplyTapjackingFilter()
-    AlertDialog(
-        onDismissRequest = onDeny,
-        icon = { Icon(Icons.Default.Security, contentDescription = null) },
-        title = { Text("Userscript Network Request") },
-        text = {
-            Text(
-                text = "The userscript \"${prompt.scriptName}\" is requesting to connect to undeclared domain \"${prompt.targetHost}\" via GM_xmlhttpRequest. Allow this request?",
-                fontSize = 13.sp
-            )
-        },
-        confirmButton = {
-            Button(onClick = onAllow) { Text("Allow Domain") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDeny) { Text("Block") }
         }
     )
 }
@@ -665,7 +584,7 @@ fun ClearBrowsingDataDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.VerifiedUser, contentDescription = null) },
+        icon = { Icon(AppIcons.VerifiedUser(), contentDescription = null) },
         title = { Text("Clear Browsing Data") },
         text = {
             Column(
@@ -741,7 +660,7 @@ fun SitePermissionsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null) },
+        icon = { Icon(AppIcons.AdminShield(), contentDescription = null) },
         title = { Text("Remembered Site Permissions") },
         text = {
             if (permissions.isEmpty()) {

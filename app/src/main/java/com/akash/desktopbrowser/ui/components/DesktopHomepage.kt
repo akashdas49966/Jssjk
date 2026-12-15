@@ -27,15 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +62,7 @@ import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.HistoryItem
 import com.akash.desktopbrowser.model.HomepageBackground
 import com.akash.desktopbrowser.model.ShortcutItem
+import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -89,7 +82,6 @@ fun DesktopHomepage(
     onOpenCustomize: () -> Unit,
     onOpenGoogleApps: () -> Unit,
     onOpenIncognitoInfo: () -> Unit,
-    onOpenProjectStudio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalChromePalette.current
@@ -109,7 +101,7 @@ fun DesktopHomepage(
     val cardBg = when {
         palette.isAmoledBlack -> Color(0xFF0B0B0D)
         isDarkCanvas -> Color(0xFF292A2D).copy(alpha = 0.92f)
-        else -> Color(0xFFF8F9FA).copy(alpha = 0.95f)
+        else -> Color(0xFFF8F9FA).copy(alpha = 0.96f)
     }
 
     Box(
@@ -141,7 +133,6 @@ fun DesktopHomepage(
                 .padding(horizontal = 24.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top-right Chrome New Tab strip links
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -160,7 +151,7 @@ fun DesktopHomepage(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.PrivacyTip,
+                                imageVector = AppIcons.PrivacyTip(),
                                 contentDescription = "Incognito notice",
                                 tint = Color.White,
                                 modifier = Modifier.size(14.dp)
@@ -196,11 +187,11 @@ fun DesktopHomepage(
                 IconButton(
                     onClick = onOpenGoogleApps,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .testTag("home_apps_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Apps,
+                        imageVector = AppIcons.Apps(),
                         contentDescription = "Google Apps",
                         tint = textColor,
                         modifier = Modifier.size(20.dp)
@@ -210,10 +201,9 @@ fun DesktopHomepage(
 
             Spacer(Modifier.height(28.dp))
 
-            // Wordmark or Incognito hero
             if (isIncognito) {
                 Icon(
-                    imageVector = Icons.Default.PrivacyTip,
+                    imageVector = AppIcons.PrivacyTip(),
                     contentDescription = "Incognito icon",
                     tint = Color(0xFFE8EAED),
                     modifier = Modifier.size(54.dp)
@@ -257,13 +247,12 @@ fun DesktopHomepage(
 
             Spacer(Modifier.height(22.dp))
 
-            // Central PC Chrome search box
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 580.dp)
-                    .height(46.dp),
-                shape = RoundedCornerShape(23.dp),
+                    .height(48.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = if (isDarkCanvas) Color(0xFF303134) else Color.White,
                 shadowElevation = 4.dp,
                 border = BorderStroke(1.dp, if (isDarkCanvas) Color(0xFF47494E) else Color(0xFFDADCE0))
@@ -278,7 +267,7 @@ fun DesktopHomepage(
                         imageVector = Icons.Default.Search,
                         contentDescription = "Search",
                         tint = subTextColor,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                     Spacer(Modifier.width(12.dp))
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -313,14 +302,14 @@ fun DesktopHomepage(
                     IconButton(
                         onClick = onVoiceSearch,
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(34.dp)
                             .testTag("home_voice_search_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Mic,
+                            imageVector = AppIcons.Mic(),
                             contentDescription = "Voice search",
                             tint = palette.accentBlue,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
@@ -328,7 +317,6 @@ fun DesktopHomepage(
 
             Spacer(Modifier.height(24.dp))
 
-            // Shortcuts grid
             if (settings.showHomepageShortcuts && !isIncognito) {
                 FlowRow(
                     modifier = Modifier.widthIn(max = 580.dp),
@@ -339,8 +327,8 @@ fun DesktopHomepage(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .width(74.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .width(76.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable { onOpenUrl(shortcut.url) }
                                 .padding(6.dp)
                                 .testTag("shortcut_tile_${shortcut.id}")
@@ -391,12 +379,11 @@ fun DesktopHomepage(
                         }
                     }
 
-                    // Add shortcut tile
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .width(74.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .width(76.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable(onClick = onAddShortcut)
                             .padding(6.dp)
                             .testTag("add_shortcut_tile")
@@ -428,7 +415,6 @@ fun DesktopHomepage(
                 }
             }
 
-            // Bookmarks & Recently Visited sections
             if (!isIncognito && (bookmarks.isNotEmpty() || (settings.showRecentlyVisited && recentHistory.isNotEmpty()))) {
                 Spacer(Modifier.height(22.dp))
                 Column(
@@ -439,14 +425,14 @@ fun DesktopHomepage(
                 ) {
                     if (bookmarks.isNotEmpty()) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = cardBg,
                             border = BorderStroke(1.dp, palette.dividerColor.copy(alpha = 0.45f))
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
+                            Column(modifier = Modifier.padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
-                                        imageVector = Icons.Default.Bookmarks,
+                                        imageVector = AppIcons.Bookmarks(),
                                         contentDescription = "Bookmarks",
                                         tint = palette.accentBlue,
                                         modifier = Modifier.size(16.dp)
@@ -476,7 +462,7 @@ fun DesktopHomepage(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Default.Language,
+                                                    imageVector = AppIcons.Language(),
                                                     contentDescription = null,
                                                     tint = subTextColor,
                                                     modifier = Modifier.size(13.dp)
@@ -500,14 +486,14 @@ fun DesktopHomepage(
 
                     if (settings.showRecentlyVisited && recentHistory.isNotEmpty()) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = cardBg,
                             border = BorderStroke(1.dp, palette.dividerColor.copy(alpha = 0.45f))
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
+                            Column(modifier = Modifier.padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
-                                        imageVector = Icons.Default.History,
+                                        imageVector = AppIcons.History(),
                                         contentDescription = "Recently visited",
                                         tint = palette.accentBlue,
                                         modifier = Modifier.size(16.dp)
@@ -527,7 +513,7 @@ fun DesktopHomepage(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(6.dp))
                                             .clickable { onOpenUrl(h.url) }
-                                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                                            .padding(horizontal = 6.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
@@ -555,68 +541,34 @@ fun DesktopHomepage(
                 }
             }
 
-            Spacer(Modifier.height(64.dp))
+            Spacer(Modifier.height(68.dp))
         }
 
-        // Bottom bar pills: Build & Export ZIP Studio + Customize Homepage
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        if (!isIncognito) {
             Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = palette.accentBlue,
-                shadowElevation = 4.dp,
+                shape = RoundedCornerShape(20.dp),
+                color = cardBg,
+                shadowElevation = 3.dp,
+                border = BorderStroke(1.dp, palette.dividerColor),
                 modifier = Modifier
-                    .clickable(onClick = onOpenProjectStudio)
-                    .testTag("home_build_export_zip_button")
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(onClick = onOpenCustomize)
+                    .testTag("home_customize_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Default.FolderZip,
-                        contentDescription = "Build APK and Export Project ZIP",
-                        tint = Color.White,
+                        imageVector = AppIcons.Palette(),
+                        contentDescription = "Customize homepage",
+                        tint = palette.accentBlue,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "APK Build & ZIP Export",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            if (!isIncognito) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = cardBg,
-                    shadowElevation = 3.dp,
-                    border = BorderStroke(1.dp, palette.dividerColor),
-                    modifier = Modifier
-                        .clickable(onClick = onOpenCustomize)
-                        .testTag("home_customize_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Palette,
-                            contentDescription = "Customize homepage",
-                            tint = textColor,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Customize", color = textColor, fontSize = 12.sp)
-                    }
+                    Text("Customize", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }

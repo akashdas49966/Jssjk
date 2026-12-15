@@ -2,7 +2,6 @@
 -dontwarn androidx.webkit.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
--dontwarn org.mozilla.geckoview.**
 
 # Keep WebView JS bridge methods and WebViewAssetLoader
 -keepclassmembers class * {

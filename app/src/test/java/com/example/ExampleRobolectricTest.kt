@@ -2,9 +2,10 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.akash.desktopbrowser.data.ProjectExportRepository
+import com.akash.desktopbrowser.engine.WebErrorClassifier
+import com.akash.desktopbrowser.model.NetworkErrorKind
+import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.security.SecureVault
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -42,16 +43,25 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `validate bundled project zip contains complete Android Studio project`() = runTest {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = ProjectExportRepository(context)
-    val index = repo.loadProjectFileIndex().getOrThrow()
-    assertTrue("Expected bundled ZIP to index project files", index.isNotEmpty())
-
-    val report = repo.validateProject()
-    assertTrue("Expected ZIP integrity check to pass", report.zipIntegrityOk)
-    assertTrue("Missing files: ${report.missingFiles}", report.missingFiles.isEmpty())
-    assertEquals(0, report.excludedTempCount)
-    assertTrue("Unexpected validation errors: ${report.errors}", report.errors.isEmpty())
+  fun `error classifier distinguishes offline, timeout, and host lookup states`() {
+    assertEquals(
+      NetworkErrorKind.NO_INTERNET,
+      WebErrorClassifier.classify(
+        errorCode = -2,
+        description = "net::ERR_INTERNET_DISCONNECTED",
+        hasInternetTransport = false,
+        isValidated = false
+      )
+    )
+    assertEquals(
+      NetworkErrorKind.TIMED_OUT,
+      WebErrorClassifier.classify(
+        errorCode = -8,
+        description = "net::ERR_TIMED_OUT",
+        hasInternetTransport = true,
+        isValidated = true
+      )
+    )
+    assertEquals("https://www.google.com/search?q=%s", SearchEngine.GOOGLE.searchUrlTemplate)
   }
 }

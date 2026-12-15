@@ -20,14 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -61,11 +56,11 @@ import com.akash.desktopbrowser.data.CustomSearchValidation
 import com.akash.desktopbrowser.data.FilterListEntity
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BrowserConstants
-import com.akash.desktopbrowser.model.BrowserEngineType
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.model.WebsiteDarkMode
 import com.akash.desktopbrowser.navigation.NavigationController
+import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.example.R
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -80,15 +75,12 @@ fun BrowserSettingsScreen(
     loadedFilterRuleCount: Int,
     onValidateCustomSearch: (String) -> CustomSearchValidation,
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
-    onSetBrowserEngine: (BrowserEngineType) -> Unit,
     onUpdateFiltersNow: () -> Unit,
     onApplyCustomAdBlockRules: (String) -> Unit,
     onClearSiteData: (Boolean, Boolean, Boolean) -> Unit,
     onOpenClearBrowsingData: () -> Unit = {},
     onOpenSitePermissions: () -> Unit = {},
     onTrimMemory: () -> Unit,
-    onOpenExtensions: () -> Unit,
-    onOpenProjectStudio: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -162,7 +154,7 @@ fun BrowserSettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // SECTION 1: SEARCH (Phase 1 & 4)
+                // SECTION 1: SEARCH
                 SettingsSectionCard(
                     title = stringResource(R.string.settings_section_search),
                     icon = Icons.Default.Search
@@ -265,10 +257,10 @@ fun BrowserSettingsScreen(
                     }
                 }
 
-                // SECTION 2: PRIVACY AND AD BLOCKING (Phase 2 & 4)
+                // SECTION 2: PRIVACY AND AD BLOCKING
                 SettingsSectionCard(
                     title = stringResource(R.string.settings_section_privacy),
-                    icon = Icons.Default.Security
+                    icon = AppIcons.Security()
                 ) {
                     SettingsToggleRow(
                         title = stringResource(R.string.adblock_global_label),
@@ -374,7 +366,7 @@ fun BrowserSettingsScreen(
                     )
                     SettingsToggleRow(
                         title = "JavaScript",
-                        subtitle = "Allow websites and userscripts to execute JavaScript",
+                        subtitle = "Allow websites to execute interactive JavaScript",
                         checked = settings.javaScriptEnabled,
                         onCheckedChange = { c -> onUpdateSettings { it.copy(javaScriptEnabled = c) } }
                     )
@@ -443,72 +435,19 @@ fun BrowserSettingsScreen(
                             Text("Clear Data…", fontSize = 12.sp)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onTrimMemory, modifier = Modifier.weight(1f)) {
-                            Text("Trim WebView RAM", fontSize = 12.sp)
-                        }
-                        OutlinedButton(
-                            onClick = { onClearSiteData(true, true, true) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Quick Clear Cache", fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                // SECTION 3: EXTENSIONS (Phase 3 & 4)
-                SettingsSectionCard(
-                    title = stringResource(R.string.settings_section_extensions),
-                    icon = Icons.Default.Extension
-                ) {
-                    Text(
-                        text = stringResource(R.string.extensions_chrome_notice),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                    Button(
-                        onClick = onOpenExtensions,
+                    OutlinedButton(
+                        onClick = { onClearSiteData(true, true, true) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Manage Userscripts & Firefox Add-ons")
+                        Text("Quick Clear Cache & Cookies", fontSize = 12.sp)
                     }
                 }
 
-                // SECTION 4: ENGINE (Phase 3B & 4)
+                // SECTION 3: PERFORMANCE & COMPATIBILITY
                 SettingsSectionCard(
-                    title = stringResource(R.string.settings_section_engine),
-                    icon = Icons.Default.Build
+                    title = stringResource(R.string.settings_section_performance),
+                    icon = AppIcons.Tune()
                 ) {
-                    BrowserEngineType.entries.forEach { type ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSetBrowserEngine(type) }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = settings.browserEngineType == type,
-                                onClick = { onSetBrowserEngine(type) }
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(type.label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    text = if (type == BrowserEngineType.WEBVIEW) {
-                                        "Lightweight native engine with Tampermonkey-compatible userscripts & fast ad-blocker."
-                                    } else {
-                                        "Enables full WebExtensions architecture (.xpi). Increases APK size significantly & switching engines reopens tabs."
-                                    },
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider()
                     SettingsToggleRow(
                         title = stringResource(R.string.settings_webview_compat_title),
                         subtitle = stringResource(R.string.settings_webview_compat_subtitle),
@@ -518,12 +457,40 @@ fun BrowserSettingsScreen(
                         },
                         switchModifier = Modifier.testTag("webview_compat_rendering_switch")
                     )
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_trim_ram_title),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_trim_ram_subtitle),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = onTrimMemory,
+                            modifier = Modifier.testTag("settings_trim_ram_button")
+                        ) {
+                            Text("Optimize", fontSize = 12.sp)
+                        }
+                    }
                 }
 
-                // SECTION 5: APPEARANCE (Phase 6A & 4)
+                // SECTION 4: APPEARANCE
                 SettingsSectionCard(
                     title = stringResource(R.string.settings_section_appearance),
-                    icon = Icons.Default.Palette
+                    icon = AppIcons.Palette()
                 ) {
                     Text("App Theme", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -615,7 +582,7 @@ fun BrowserSettingsScreen(
                     )
                 }
 
-                // SECTION 6: ABOUT (Phase 4)
+                // SECTION 5: ABOUT
                 SettingsSectionCard(
                     title = stringResource(R.string.settings_section_about),
                     icon = Icons.Default.Info
@@ -626,18 +593,10 @@ fun BrowserSettingsScreen(
                         fontSize = 14.sp
                     )
                     Text(
-                        text = "Native Kotlin + Jetpack Compose Desktop Browser with AdBlocker, Userscripts, GeckoView WebExtensions contract, Picture-in-Picture, AMOLED Dark Mode, and Project ZIP Export.",
+                        text = "Fast, lightweight Android Desktop Browser built with Kotlin, Jetpack Compose, built-in Ad & Tracker Blocker, HTTPS-Only protection, Incognito isolation, Picture-in-Picture, and AMOLED Dark Mode.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.secondary
                     )
-                    OutlinedButton(
-                        onClick = onOpenProjectStudio,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Open APK Build & ZIP Export Studio")
-                    }
                 }
             }
         }

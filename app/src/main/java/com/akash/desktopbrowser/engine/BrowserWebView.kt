@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -37,27 +38,33 @@ import androidx.webkit.WebViewFeature
 import androidx.webkit.WebViewRenderProcess
 import androidx.webkit.WebViewRenderProcessClient
 import com.akash.desktopbrowser.adblock.AdBlockManager
-import com.akash.desktopbrowser.extension.ExtensionManager
 import com.akash.desktopbrowser.manager.IncognitoManager
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.BrowserTab
+import com.akash.desktopbrowser.model.NetworkErrorKind
 import com.akash.desktopbrowser.model.WebsiteDarkMode
 import com.akash.desktopbrowser.security.SecurityUtils
 import com.akash.desktopbrowser.security.UrlNavigationPolicy
 import com.example.BuildConfig
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 interface WebEngineCallbacks {
     fun onPageStarted(tabId: String, url: String)
+    fun onPageCommitVisible(tabId: String, url: String)
     fun onPageFinished(tabId: String, url: String, title: String)
     fun onProgressChanged(tabId: String, progress: Int)
     fun onTitleChanged(tabId: String, title: String)
     fun onFaviconReceived(tabId: String, favicon: Bitmap)
     fun onNavStateChanged(tabId: String, canGoBack: Boolean, canGoForward: Boolean)
-    fun onNetworkError(tabId: String, message: String)
+    fun onNetworkError(
+        tabId: String,
+        kind: NetworkErrorKind,
+        errorCode: Int?,
+        failingUrl: String,
+        message: String
+    )
     fun onSslError(tabId: String, message: String, failingUrl: String)
     fun onHttpsUpgradeFailed(tabId: String, upgradedHttpsUrl: String, originalHttpUrl: String)
     fun onSafeBrowsingHit(tabId: String, url: String, threatLabel: String)
@@ -79,13 +86,6 @@ interface WebEngineCallbacks {
     fun onOpenNewTab(url: String, isIncognito: Boolean)
     fun onPopupBlocked(tabId: String)
     fun onRedirectBlocked(tabId: String, targetUrl: String)
-    fun onUserscriptUrlDetected(url: String)
-    fun onConfirmUserscriptConnect(
-        scriptName: String,
-        scriptId: String,
-        targetHost: String,
-        onDecision: (Boolean) -> Unit
-    )
     fun onShowFileChooser(
         filePathCallback: ValueCallback<Array<Uri>>,
         fileChooserParams: WebChromeClient.FileChooserParams?
@@ -98,7 +98,6 @@ class BrowserWebViewPool(
     private val context: Context,
     private val incognitoManager: IncognitoManager,
     private val adBlockManager: AdBlockManager,
-    private val extensionManager: ExtensionManager,
     private val callbacks: WebEngineCallbacks
 ) {
     private val maxLiveWebViews = 4
@@ -108,12 +107,13 @@ class BrowserWebViewPool(
     private val pageHosts = mutableMapOf<String, String>()
     private val pageStartTimestamps = mutableMapOf<String, Long>()
     private val lastUserTouchTimestamps = mutableMapOf<String, Long>()
-    private val bridgeTokens = mutableMapOf<String, String>()
-    private val bridgeAttachedTabs = mutableSetOf<String>()
+    private val lastBrowserNavTimestamps = mutableMapOf<String, Long>()
+    private val committedVisualTabs = ConcurrentHashMap.newKeySet<String>()
+    private val lastMainFrameErrorTimestamps = ConcurrentHashMap<String, Long>()
     private val currentMainFrameUrls = ConcurrentHashMap<String, String>()
     private val cosmeticDocStartHandlers = mutableMapOf<String, ScriptHandler>()
 
-    // Phase 7 Security state (never persisted for SSL bypass or temporary HTTP fallback)
+    // Security state (session-only for SSL bypass or temporary HTTP fallback)
     private val sessionAllowedHttpHosts = ConcurrentHashMap.newKeySet<String>()
     private val pendingHttpsUpgrades = ConcurrentHashMap<String, Pair<String, String>>() // tabId -> (httpsUrl, httpUrl)
     private val sessionSslAllowedTabHosts = ConcurrentHashMap.newKeySet<String>() // "$tabId::$host"
@@ -181,11 +181,17 @@ class BrowserWebViewPool(
 
     fun wrapAsEngine(tab: BrowserTab): BrowserEngine? {
         val wv = liveViews[tab.id] ?: return null
-        return WebViewBrowserEngine(context, wv, currentSettings, tab, ::applySettings)
+        return WebViewBrowserEngine(wv, currentSettings, tab, ::applySettings)
     }
 
     fun evaluateInTab(tabId: String, script: String, onResult: ((String?) -> Unit)? = null) {
         liveViews[tabId]?.evaluateJavascript(script) { value -> onResult?.invoke(value) }
+    }
+
+    fun markUserInitiatedNavigation(tabId: String) {
+        lastBrowserNavTimestamps[tabId] = System.currentTimeMillis()
+        lastMainFrameErrorTimestamps.remove(tabId)
+        committedVisualTabs.remove(tabId)
     }
 
     fun getOrCreateWebView(tab: BrowserTab, settings: BrowserSettings): WebView {
@@ -193,6 +199,7 @@ class BrowserWebViewPool(
         tabMeta[tab.id] = tab
 
         liveViews[tab.id]?.let { existing ->
+            (existing.parent as? ViewGroup)?.removeView(existing)
             applySettings(existing, tab, settings)
             return existing
         }
@@ -213,6 +220,8 @@ class BrowserWebViewPool(
 
     fun loadTabUrl(webView: WebView, tabId: String, rawUrl: String) {
         clearPendingSecurityHandlers(tabId)
+        markUserInitiatedNavigation(tabId)
+
         val policy = SecurityUtils.evaluateNavigationUrl(
             rawUrl = rawUrl,
             httpsOnlyModeEnabled = currentSettings.httpsOnlyModeEnabled,
@@ -228,16 +237,30 @@ class BrowserWebViewPool(
             }
             is UrlNavigationPolicy.AllowWeb -> {
                 val targetUrl = policy.normalizedUrl
+                val host = SecurityUtils.extractHost(targetUrl)
+                val isLocalHost = host == "localhost" || host == "127.0.0.1" || host == "::1"
+                val isInternal = targetUrl == BrowserConstants.HOME_URL ||
+                    host == "appassets.androidplatform.net"
+
+                if (!isLocalHost && !isInternal && !NetworkStatusHelper.hasActiveInternetTransport(context)) {
+                    callbacks.onNetworkError(
+                        tabId = tabId,
+                        kind = NetworkErrorKind.NO_INTERNET,
+                        errorCode = null,
+                        failingUrl = targetUrl,
+                        message = WebErrorClassifier.friendlyMessage(NetworkErrorKind.NO_INTERNET, null)
+                    )
+                    return
+                }
+
                 if (policy.wasUpgradedToHttps) {
                     pendingHttpsUpgrades[tabId] = targetUrl to rawUrl
                 } else {
                     pendingHttpsUpgrades.remove(tabId)
                 }
-                val initialHost = SecurityUtils.extractHost(targetUrl)
-                pageHosts[tabId] = initialHost
+                pageHosts[tabId] = host
                 currentMainFrameUrls[tabId] = targetUrl
-                syncGmBridgeForUrl(webView, tabId, targetUrl)
-                updateDocumentStartInjectors(webView, tabId, initialHost, targetUrl)
+                updateDocumentStartInjectors(webView, tabId, host, targetUrl)
                 val headers = buildPrivacyHeaders()
                 if (headers.isNotEmpty()) {
                     webView.loadUrl(targetUrl, headers)
@@ -291,8 +314,9 @@ class BrowserWebViewPool(
         clearPendingSecurityHandlers(tabId)
         cosmeticDocStartHandlers.remove(tabId)?.remove()
         savedStates.remove(tabId)
-        bridgeAttachedTabs.remove(tabId)
         currentMainFrameUrls.remove(tabId)
+        committedVisualTabs.remove(tabId)
+        lastMainFrameErrorTimestamps.remove(tabId)
         liveViews.remove(tabId)?.let { oldView ->
             (oldView.parent as? ViewGroup)?.removeView(oldView)
             runCatching { oldView.stopLoading() }
@@ -332,7 +356,7 @@ class BrowserWebViewPool(
         ws.domStorageEnabled = !tab.isIncognito || incognitoManager.isMultiProfileSupported
         ws.databaseEnabled = !tab.isIncognito || incognitoManager.isMultiProfileSupported
 
-        // 7A.1: Disable local file & content access for web pages (use WebViewAssetLoader for app assets)
+        // Disable local file & content access for web pages (use WebViewAssetLoader for app assets)
         ws.allowFileAccess = false
         ws.allowContentAccess = false
         ws.allowFileAccessFromFileURLs = false
@@ -348,7 +372,7 @@ class BrowserWebViewPool(
         ws.javaScriptCanOpenWindowsAutomatically = !settings.blockPopupsAndRedirects
         ws.setSupportMultipleWindows(true)
 
-        // 7A.2: Never allow mixed content by default; per-site explicit override enables compatibility mode
+        // Never allow mixed content by default; per-site explicit override enables compatibility mode
         val currentHost = pageHosts[tab.id].orEmpty()
         val allowMixed = currentHost.isNotEmpty() && siteInsecureContentAllowed[currentHost] == true
         ws.mixedContentMode = if (allowMixed) {
@@ -368,7 +392,6 @@ class BrowserWebViewPool(
             ws.userAgentString = targetUa
         }
 
-        // 7A.10: Block third-party cookies by default; honor user preference outside Incognito
         runCatching {
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(settings.cookiesEnabled)
@@ -378,7 +401,6 @@ class BrowserWebViewPool(
             )
         }
 
-        // 7A.4: Enable Safe Browsing API
         if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
             WebSettingsCompat.setSafeBrowsingEnabled(ws, settings.safeBrowsingEnabled)
         }
@@ -402,13 +424,13 @@ class BrowserWebViewPool(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun createConfiguredWebView(tab: BrowserTab, settings: BrowserSettings): WebView {
-        val token = bridgeTokens.getOrPut(tab.id) { UUID.randomUUID().toString() }
-
         val webView = WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            // Prevent opaque white flash before first paint or in Dark/AMOLED themes
+            setBackgroundColor(Color.TRANSPARENT)
             isFocusable = true
             isFocusableInTouchMode = true
             isHorizontalScrollBarEnabled = true
@@ -478,14 +500,7 @@ class BrowserWebViewPool(
             ): Boolean {
                 val uri = request.url
                 val urlStr = uri.toString()
-                val scheme = uri.scheme?.lowercase().orEmpty()
 
-                if ((scheme == "http" || scheme == "https") && extensionManager.isUserscriptUrl(urlStr)) {
-                    callbacks.onUserscriptUrlDetected(urlStr)
-                    return true
-                }
-
-                // 7A.6: Block javascript:, data:, file:, and unallowlisted schemes; require confirmation for mailto/tel/intent
                 val policy = SecurityUtils.evaluateNavigationUrl(
                     rawUrl = urlStr,
                     httpsOnlyModeEnabled = currentSettings.httpsOnlyModeEnabled,
@@ -507,31 +522,27 @@ class BrowserWebViewPool(
                         return true
                     }
                     is UrlNavigationPolicy.AllowWeb -> {
-                        // Pop-up / forced redirect guard on main frame
-                        if (request.isForMainFrame && currentSettings.blockPopupsAndRedirects) {
-                            val currentHost = pageHosts[tab.id].orEmpty()
-                            val targetHost = SecurityUtils.extractHost(policy.normalizedUrl)
-                            val startMs = pageStartTimestamps[tab.id] ?: 0L
-                            val touchMs = lastUserTouchTimestamps[tab.id] ?: 0L
-                            val now = System.currentTimeMillis()
-                            val within1SecOfLoad = startMs > 0L && (now - startMs) <= 1000L
-                            val recentGesture = request.hasGesture() || (now - touchMs) <= 1500L
-                            val crossOrigin = currentHost.isNotEmpty() &&
-                                targetHost.isNotEmpty() &&
-                                targetHost != currentHost &&
-                                !targetHost.endsWith(".$currentHost") &&
-                                !currentHost.endsWith(".$targetHost")
-                            if (within1SecOfLoad && !recentGesture && crossOrigin) {
-                                callbacks.onRedirectBlocked(tab.id, policy.normalizedUrl)
-                                return true
-                            }
+                        val isServerRedirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isRedirect
+                        val currentHost = pageHosts[tab.id].orEmpty()
+                        val targetHost = SecurityUtils.extractHost(policy.normalizedUrl)
+                        val shouldBlockRedirect = RedirectGuardPolicy.shouldBlockCrossOriginRedirect(
+                            blockPopupsAndRedirects = currentSettings.blockPopupsAndRedirects,
+                            isForMainFrame = request.isForMainFrame,
+                            isServerRedirect = isServerRedirect,
+                            hasUserGesture = request.hasGesture(),
+                            hasCommittedContent = tab.id in committedVisualTabs,
+                            currentHost = currentHost,
+                            targetHost = targetHost,
+                            nowMs = System.currentTimeMillis(),
+                            pageStartMs = pageStartTimestamps[tab.id] ?: 0L,
+                            lastUserTouchMs = lastUserTouchTimestamps[tab.id] ?: 0L,
+                            lastBrowserNavInitiatedMs = lastBrowserNavTimestamps[tab.id] ?: 0L
+                        )
+                        if (shouldBlockRedirect) {
+                            callbacks.onRedirectBlocked(tab.id, policy.normalizedUrl)
+                            return true
                         }
 
-                        if (request.isForMainFrame) {
-                            syncGmBridgeForUrl(view, tab.id, policy.normalizedUrl)
-                        }
-
-                        // 7A.3: Auto-upgrade http:// -> https:// on main-frame navigation
                         if (request.isForMainFrame && policy.wasUpgradedToHttps) {
                             pendingHttpsUpgrades[tab.id] = policy.normalizedUrl to urlStr
                             val headers = buildPrivacyHeaders()
@@ -553,17 +564,17 @@ class BrowserWebViewPool(
                 pageHosts[tab.id] = host
                 currentMainFrameUrls[tab.id] = url
                 pageStartTimestamps[tab.id] = System.currentTimeMillis()
+                lastMainFrameErrorTimestamps.remove(tab.id)
+                committedVisualTabs.remove(tab.id)
                 adBlockManager.resetTabStats(tab.id)
 
                 tabMeta[tab.id]?.let { liveTab -> applySettings(view, liveTab, currentSettings) }
-                syncGmBridgeForUrl(view, tab.id, url)
                 updateDocumentStartInjectors(view, tab.id, host, url)
 
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     adBlockManager.buildCosmeticInjectionScript(host, currentSettings.adBlockEnabled)?.let { js ->
                         view.evaluateJavascript(js, null)
                     }
-                    injectUserscripts(view, url, "document-start", token)
                 }
 
                 injectReferrerPrivacyPolicy(view)
@@ -577,9 +588,30 @@ class BrowserWebViewPool(
                 }
             }
 
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                super.onPageCommitVisible(view, url)
+                val recentErrorMs = lastMainFrameErrorTimestamps[tab.id] ?: 0L
+                val isErrorFallback = (System.currentTimeMillis() - recentErrorMs) < 2500L ||
+                    url.startsWith("data:text/html", ignoreCase = true)
+                if (!isErrorFallback) {
+                    committedVisualTabs.add(tab.id)
+                    callbacks.onPageCommitVisible(tab.id, url)
+                }
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
                 pendingHttpsUpgrades.remove(tab.id)
+
+                val recentErrorMs = lastMainFrameErrorTimestamps[tab.id] ?: 0L
+                val isPostErrorFinish = (System.currentTimeMillis() - recentErrorMs) < 2500L ||
+                    url.startsWith("data:text/html", ignoreCase = true)
+                if (isPostErrorFinish) {
+                    callbacks.onNavStateChanged(tab.id, view.canGoBack(), view.canGoForward())
+                    return
+                }
+
+                committedVisualTabs.add(tab.id)
                 val host = SecurityUtils.extractHost(url)
                 pageHosts[tab.id] = host
                 currentMainFrameUrls[tab.id] = url
@@ -589,8 +621,6 @@ class BrowserWebViewPool(
                 }
                 injectReferrerPrivacyPolicy(view)
                 injectDarkMediaProtectionCss(view, host)
-                injectUserscripts(view, url, "document-end", token)
-                injectUserscripts(view, url, "document-idle", token)
 
                 val title = view.title?.takeIf { it.isNotBlank() } ?: url
                 callbacks.onRendererResponsiveStateChanged(tab.id, false)
@@ -610,8 +640,8 @@ class BrowserWebViewPool(
                 clearPendingSecurityHandlers(tab.id)
                 cosmeticDocStartHandlers.remove(tab.id)?.remove()
                 savedStates.remove(tab.id)
-                bridgeAttachedTabs.remove(tab.id)
                 currentMainFrameUrls.remove(tab.id)
+                committedVisualTabs.remove(tab.id)
                 liveViews.remove(tab.id)
                 (view.parent as? ViewGroup)?.removeView(view)
                 runCatching { view.destroy() }
@@ -627,21 +657,42 @@ class BrowserWebViewPool(
                 super.onReceivedError(view, request, error)
                 if (!request.isForMainFrame) return
 
-                val upgraded = pendingHttpsUpgrades.remove(tab.id)
                 val failedUrl = request.url.toString()
+                if (failedUrl.equals("about:blank", ignoreCase = true)) return
+
+                val upgraded = pendingHttpsUpgrades.remove(tab.id)
                 if (upgraded != null &&
                     SecurityUtils.extractHost(upgraded.first) == SecurityUtils.extractHost(failedUrl)
                 ) {
+                    lastMainFrameErrorTimestamps[tab.id] = System.currentTimeMillis()
                     callbacks.onHttpsUpgradeFailed(tab.id, upgraded.first, upgraded.second)
                     return
                 }
 
-                val msg = if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_RESOURCE_ERROR_GET_DESCRIPTION)) {
+                val errorCode = if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_RESOURCE_ERROR_GET_CODE)) {
+                    error.errorCode
+                } else {
+                    null
+                }
+                val rawDesc = if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_RESOURCE_ERROR_GET_DESCRIPTION)) {
                     error.description.toString()
                 } else {
-                    "Unable to reach webpage"
+                    null
                 }
-                callbacks.onNetworkError(tab.id, msg)
+                val hasInternet = NetworkStatusHelper.hasActiveInternetTransport(context)
+                val validated = NetworkStatusHelper.isNetworkValidated(context)
+                val kind = WebErrorClassifier.classify(errorCode, rawDesc, hasInternet, validated)
+                val friendlyMsg = WebErrorClassifier.friendlyMessage(kind, rawDesc)
+
+                lastMainFrameErrorTimestamps[tab.id] = System.currentTimeMillis()
+                committedVisualTabs.remove(tab.id)
+                callbacks.onNetworkError(
+                    tabId = tab.id,
+                    kind = kind,
+                    errorCode = errorCode,
+                    failingUrl = failedUrl,
+                    message = friendlyMsg
+                )
             }
 
             override fun onSafeBrowsingHit(
@@ -688,13 +739,11 @@ class BrowserWebViewPool(
                     return
                 }
 
-                // Temporary session-only user approval for this specific tab + host (never saved)
                 if (failingHost.isNotEmpty() && "${tab.id}::$failingHost" in sessionSslAllowedTabHosts) {
                     handler.proceed()
                     return
                 }
 
-                // 7A.5: Never call handler.proceed() automatically. Keep pending handler for explicit "Advanced: continue anyway" or cancel on exit/back.
                 pendingSslHandlers.remove(tab.id)?.first?.let { stale ->
                     runCatching { stale.cancel() }
                 }
@@ -863,10 +912,6 @@ class BrowserWebViewPool(
                 callbacks.onNavigationBlocked(tab.id, "Blocked download from non-web URL scheme")
                 return@DownloadListener
             }
-            if (extensionManager.isUserscriptUrl(url)) {
-                callbacks.onUserscriptUrlDetected(url)
-                return@DownloadListener
-            }
             val safeMime = mimetype ?: "application/octet-stream"
             val guessed = SecurityUtils.sanitizeFileName(
                 URLUtil.guessFileName(url, contentDisposition, safeMime)
@@ -887,33 +932,6 @@ class BrowserWebViewPool(
         return webView
     }
 
-    private fun syncGmBridgeForUrl(webView: WebView, tabId: String, url: String) {
-        val token = bridgeTokens.getOrPut(tabId) { UUID.randomUUID().toString() }
-        val shouldExpose = currentSettings.javaScriptEnabled && extensionManager.hasMatchingEnabledScripts(url)
-        if (shouldExpose) {
-            if (tabId !in bridgeAttachedTabs) {
-                extensionManager.attachGmBridge(
-                    webView = webView,
-                    bridgeToken = token,
-                    mainFrameUrlProvider = { currentMainFrameUrls[tabId].orEmpty() },
-                    onConnectConfirm = { scriptName, scriptId, targetHost, onDecision ->
-                        callbacks.onConfirmUserscriptConnect(scriptName, scriptId, targetHost, onDecision)
-                    },
-                    onOpenTab = { openUrl ->
-                        callbacks.onOpenNewTab(openUrl, tabMeta[tabId]?.isIncognito ?: false)
-                    },
-                    onNotify = { _ -> }
-                )
-                bridgeAttachedTabs.add(tabId)
-            }
-        } else {
-            if (tabId in bridgeAttachedTabs) {
-                runCatching { webView.removeJavascriptInterface("AkashGmBridge") }
-                bridgeAttachedTabs.remove(tabId)
-            }
-        }
-    }
-
     private fun updateDocumentStartInjectors(
         webView: WebView,
         tabId: String,
@@ -924,44 +942,15 @@ class BrowserWebViewPool(
         cosmeticDocStartHandlers.remove(tabId)?.remove()
 
         val cosmeticJs = adBlockManager.buildCosmeticInjectionScript(host, currentSettings.adBlockEnabled).orEmpty()
-        val token = bridgeTokens[tabId] ?: return
         val expectedOrigin = SecurityUtils.extractOrigin(fullUrl)
-        val startScripts = if (host.isNotEmpty() && currentSettings.javaScriptEnabled) {
-            extensionManager.getMatchingScripts(fullUrl, "document-start")
-        } else {
-            emptyList()
-        }
-        val combinedStartJs = buildString {
-            if (cosmeticJs.isNotBlank()) appendLine(cosmeticJs)
-            startScripts.forEach { script ->
-                appendLine(extensionManager.buildWrappedInjectionJs(script, token, expectedOrigin))
-            }
-        }
-        if (combinedStartJs.isNotBlank() && expectedOrigin.isNotBlank()) {
-            try {
-                // Scope DOCUMENT_START_SCRIPT strictly to this origin so cross-origin iframes never receive the userscript/bridge token.
+        if (cosmeticJs.isNotBlank() && expectedOrigin.isNotBlank()) {
+            runCatching {
                 cosmeticDocStartHandlers[tabId] = WebViewCompat.addDocumentStartJavaScript(
                     webView,
-                    combinedStartJs,
+                    cosmeticJs,
                     setOf(expectedOrigin)
                 )
-            } catch (_: Exception) {
             }
-        }
-    }
-
-    private fun injectUserscripts(
-        webView: WebView,
-        url: String,
-        runAt: String,
-        bridgeToken: String
-    ) {
-        if (!currentSettings.javaScriptEnabled) return
-        val expectedOrigin = SecurityUtils.extractOrigin(url)
-        val matching = extensionManager.getMatchingScripts(url, runAt)
-        matching.forEach { script ->
-            val wrapped = extensionManager.buildWrappedInjectionJs(script, bridgeToken, expectedOrigin)
-            webView.evaluateJavascript(wrapped, null)
         }
     }
 
@@ -1046,8 +1035,8 @@ class BrowserWebViewPool(
         val candidateKey = liveViews.keys.firstOrNull { it != protectTabId } ?: return
         clearPendingSecurityHandlers(candidateKey)
         val oldView = liveViews.remove(candidateKey) ?: return
-        bridgeAttachedTabs.remove(candidateKey)
         cosmeticDocStartHandlers.remove(candidateKey)?.remove()
+        committedVisualTabs.remove(candidateKey)
         val bundle = Bundle()
         oldView.saveState(bundle)
         savedStates[candidateKey] = bundle
@@ -1060,8 +1049,8 @@ class BrowserWebViewPool(
         if (activeKeys.size <= 1) return
         activeKeys.dropLast(1).forEach { key ->
             clearPendingSecurityHandlers(key)
-            bridgeAttachedTabs.remove(key)
             cosmeticDocStartHandlers.remove(key)?.remove()
+            committedVisualTabs.remove(key)
             liveViews.remove(key)?.let { oldView ->
                 val bundle = Bundle()
                 oldView.saveState(bundle)
@@ -1087,8 +1076,9 @@ class BrowserWebViewPool(
         pageHosts.remove(tabId)
         pageStartTimestamps.remove(tabId)
         lastUserTouchTimestamps.remove(tabId)
-        bridgeTokens.remove(tabId)
-        bridgeAttachedTabs.remove(tabId)
+        lastBrowserNavTimestamps.remove(tabId)
+        lastMainFrameErrorTimestamps.remove(tabId)
+        committedVisualTabs.remove(tabId)
         currentMainFrameUrls.remove(tabId)
         cosmeticDocStartHandlers.remove(tabId)?.remove()
         adBlockManager.clearTab(tabId)
@@ -1140,8 +1130,8 @@ class BrowserWebViewPool(
         savedStates.clear()
         tabMeta.clear()
         pageHosts.clear()
-        bridgeTokens.clear()
-        bridgeAttachedTabs.clear()
+        committedVisualTabs.clear()
+        lastMainFrameErrorTimestamps.clear()
         currentMainFrameUrls.clear()
     }
 }

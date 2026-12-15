@@ -77,65 +77,6 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
 
-val projectBundleDir = layout.buildDirectory.dir("generated/projectBundleAssets")
-val bundleProjectSourceZip by tasks.registering(Zip::class) {
-  archiveFileName.set("akash_desktop_browser_project.zip")
-  destinationDirectory.set(projectBundleDir)
-  from(rootProject.layout.projectDirectory) {
-    include(
-        "settings.gradle.kts",
-        "build.gradle.kts",
-        "gradle.properties",
-        "gradlew",
-        "gradlew.bat",
-        "gradle/wrapper/**",
-        "gradle/libs.versions.toml",
-        ".github/**",
-        ".gitignore",
-        ".env.example",
-        "metadata.json",
-        "settings.gradle.kts",
-        "README.md",
-        "CHANGELOG.md",
-        "SECURITY.md",
-        "app/build.gradle.kts",
-        "app/proguard-rules.pro",
-        "app/.gitignore",
-        "app/src/**",
-    )
-    exclude(
-        "**/build/**",
-        "**/.gradle/**",
-        "**/*.jks",
-        "**/*.keystore",
-        "**/debug.keystore*",
-        "**/local.properties",
-    )
-  }
-}
-
-android {
-  sourceSets {
-    getByName("main") {
-      assets.directories.add("build/generated/projectBundleAssets")
-    }
-  }
-}
-
-tasks.configureEach {
-  if (name == "preBuild" ||
-      name == "mergeDebugAssets" ||
-      name == "mergeReleaseAssets" ||
-      name == "generateDebugAssets" ||
-      name == "generateReleaseAssets" ||
-      name == "mergeDebugUnitTestAssets" ||
-      name == "packageDebugUnitTestForUnitTest" ||
-      name == "lintAnalyzeDebug"
-  ) {
-    dependsOn(bundleProjectSourceZip)
-  }
-}
-
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
@@ -149,7 +90,7 @@ dependencies {
   // implementation(libs.androidx.camera.lifecycle)
   // implementation(libs.androidx.camera.view)
   implementation(libs.androidx.compose.material.icons.core)
-  implementation(libs.androidx.compose.material.icons.extended)
+  // implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material3.window.size)
   implementation(libs.androidx.compose.ui)

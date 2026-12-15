@@ -17,26 +17,14 @@ import androidx.lifecycle.viewModelScope
 import com.akash.desktopbrowser.adblock.AdBlockFilterUpdateWorker
 import com.akash.desktopbrowser.adblock.AdBlockManager
 import com.akash.desktopbrowser.adblock.TabAdBlockStats
-import com.akash.desktopbrowser.data.ApkActionResult
 import com.akash.desktopbrowser.data.BrowserRepository
-import com.akash.desktopbrowser.data.BuildLogEntry
-import com.akash.desktopbrowser.data.BuildLogLevel
 import com.akash.desktopbrowser.data.CustomSearchValidation
 import com.akash.desktopbrowser.data.FilterListEntity
-import com.akash.desktopbrowser.data.InstalledAddonEntity
-import com.akash.desktopbrowser.data.ProjectExportRepository
-import com.akash.desktopbrowser.data.ProjectFileEntry
 import com.akash.desktopbrowser.data.SiteControlEntity
 import com.akash.desktopbrowser.data.SitePermissionEntity
-import com.akash.desktopbrowser.data.UserscriptEntity
-import com.akash.desktopbrowser.data.ValidationReport
 import com.akash.desktopbrowser.engine.BrowserWebViewPool
-import com.akash.desktopbrowser.engine.GeckoViewEngine
 import com.akash.desktopbrowser.engine.WebEngineCallbacks
-import com.akash.desktopbrowser.extension.ExtensionManager
-import com.akash.desktopbrowser.extension.FirefoxAddonCatalogItem
-import com.akash.desktopbrowser.extension.PendingUserscriptInstall
-import com.akash.desktopbrowser.extension.PendingUserscriptUpdate
+import com.akash.desktopbrowser.engine.WebErrorClassifier
 import com.akash.desktopbrowser.manager.BookmarkManager
 import com.akash.desktopbrowser.manager.BrowserDownloadManager
 import com.akash.desktopbrowser.manager.BrowserTabManager
@@ -45,13 +33,13 @@ import com.akash.desktopbrowser.manager.IncognitoManager
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BookmarkItem
 import com.akash.desktopbrowser.model.BrowserConstants
-import com.akash.desktopbrowser.model.BrowserEngineType
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.BrowserTab
 import com.akash.desktopbrowser.model.DownloadItem
 import com.akash.desktopbrowser.model.DownloadState
 import com.akash.desktopbrowser.model.HistoryClearRange
 import com.akash.desktopbrowser.model.HomepageBackground
+import com.akash.desktopbrowser.model.NetworkErrorKind
 import com.akash.desktopbrowser.model.ShortcutItem
 import com.akash.desktopbrowser.model.SuggestionItem
 import com.akash.desktopbrowser.model.WebsiteDarkMode
@@ -71,8 +59,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class BrowserModal {
     NONE,
@@ -80,7 +68,6 @@ enum class BrowserModal {
     HISTORY,
     DOWNLOADS,
     SETTINGS,
-    EXTENSIONS,
     SITE_CONTROLS,
     CLOSE_CONFIRM,
     TAB_SEARCH,
@@ -91,30 +78,8 @@ enum class BrowserModal {
     INCOGNITO_INFO,
     SECURITY_INFO,
     CLEAR_BROWSING_DATA,
-    SITE_PERMISSIONS,
-    PROJECT_STUDIO
+    SITE_PERMISSIONS
 }
-
-enum class StudioPanel {
-    OVERVIEW,
-    PREVIEW,
-    VALIDATION,
-    APK_GUIDE,
-    LOGS
-}
-
-data class ProjectStudioState(
-    val activePanel: StudioPanel = StudioPanel.OVERVIEW,
-    val isBusy: Boolean = false,
-    val fileIndex: List<ProjectFileEntry> = emptyList(),
-    val selectedFilePath: String? = null,
-    val selectedFileContent: String? = null,
-    val validationReport: ValidationReport? = null,
-    val apkResult: ApkActionResult? = null,
-    val lastZipExportMessage: String? = null,
-    val shareableZipFile: File? = null,
-    val logs: List<BuildLogEntry> = emptyList()
-)
 
 data class ExternalSchemePrompt(
     val tabId: String,
@@ -142,24 +107,15 @@ data class RiskyDownloadPrompt(
     val isIncognito: Boolean
 )
 
-data class UserscriptConnectPrompt(
-    val scriptName: String,
-    val scriptId: String,
-    val targetHost: String,
-    val onDecision: (Boolean) -> Unit
-)
-
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = BrowserRepository(application)
-    private val projectExportRepository = ProjectExportRepository(application)
     private val tabManager = BrowserTabManager()
     private val bookmarkManager = BookmarkManager(repository)
     private val historyManager = HistoryManager(repository)
     private val downloadManager = BrowserDownloadManager(application, repository)
     private val incognitoManager = IncognitoManager()
     val adBlockManager = AdBlockManager(application)
-    val extensionManager = ExtensionManager(application)
     private val windowHelper = WindowControlsStateHelper()
 
     val settings: StateFlow<BrowserSettings> = repository.settingsFlow.stateIn(
@@ -189,12 +145,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val sitePermissions: StateFlow<List<SitePermissionEntity>> =
         repository.sitePermissionsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-
-    val userscripts: StateFlow<List<UserscriptEntity>> =
-        extensionManager.userscriptsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-
-    val installedAddons: StateFlow<List<InstalledAddonEntity>> =
-        extensionManager.installedAddonsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val filterLists: StateFlow<List<FilterListEntity>> =
         repository.filterListsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -239,27 +189,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _addressFocusTick = MutableStateFlow(0)
     val addressFocusTick: StateFlow<Int> = _addressFocusTick.asStateFlow()
 
-    private val _pendingUserscriptInstall = MutableStateFlow<PendingUserscriptInstall?>(null)
-    val pendingUserscriptInstall: StateFlow<PendingUserscriptInstall?> = _pendingUserscriptInstall.asStateFlow()
-
-    private val _pendingUserscriptUpdates = MutableStateFlow<List<PendingUserscriptUpdate>>(emptyList())
-    val pendingUserscriptUpdates: StateFlow<List<PendingUserscriptUpdate>> = _pendingUserscriptUpdates.asStateFlow()
-
-    private val _editingUserscript = MutableStateFlow<UserscriptEntity?>(null)
-    val editingUserscript: StateFlow<UserscriptEntity?> = _editingUserscript.asStateFlow()
-
-    private val _pendingAddonInstall = MutableStateFlow<FirefoxAddonCatalogItem?>(null)
-    val pendingAddonInstall: StateFlow<FirefoxAddonCatalogItem?> = _pendingAddonInstall.asStateFlow()
-
-    private val _amoAddons = MutableStateFlow<List<FirefoxAddonCatalogItem>>(extensionManager.getCuratedFirefoxAddons())
-    val amoAddons: StateFlow<List<FirefoxAddonCatalogItem>> = _amoAddons.asStateFlow()
-
-    private val _isSearchingAddons = MutableStateFlow(false)
-    val isSearchingAddons: StateFlow<Boolean> = _isSearchingAddons.asStateFlow()
-
-    private val _studioState = MutableStateFlow(ProjectStudioState())
-    val studioState: StateFlow<ProjectStudioState> = _studioState.asStateFlow()
-
     // Phase 7 Security Prompts & App Lock States
     private val _pendingExternalSchemePrompt = MutableStateFlow<ExternalSchemePrompt?>(null)
     val pendingExternalSchemePrompt: StateFlow<ExternalSchemePrompt?> = _pendingExternalSchemePrompt.asStateFlow()
@@ -272,9 +201,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _pendingApkInstall = MutableStateFlow<DownloadItem?>(null)
     val pendingApkInstall: StateFlow<DownloadItem?> = _pendingApkInstall.asStateFlow()
-
-    private val _pendingConnectPrompt = MutableStateFlow<UserscriptConnectPrompt?>(null)
-    val pendingConnectPrompt: StateFlow<UserscriptConnectPrompt?> = _pendingConnectPrompt.asStateFlow()
 
     private val _isAppLocked = MutableStateFlow(false)
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
@@ -290,6 +216,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var onRequestBiometricUnlock: ((title: String, subtitle: String, onResult: (Boolean) -> Unit) -> Unit)? = null
 
     private var suggestJob: Job? = null
+    private val loadTimeoutJobs = ConcurrentHashMap<String, Job>()
     private var lastLoadedCustomBgUrl: String = ""
     private var lastBackgroundedAtMs: Long = 0L
 
@@ -311,8 +238,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     url = url,
                     isLoading = true,
+                    hasCommittedContent = false,
                     progress = 15,
                     errorMessage = null,
+                    networkErrorKind = NetworkErrorKind.NONE,
+                    networkErrorCode = null,
+                    failingUrl = url,
                     sslErrorMessage = null,
                     sslErrorFailingUrl = null,
                     httpsUpgradeFailedUrl = null,
@@ -324,12 +255,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     pendingRendererRecovery = false
                 )
             }
+            if (url != BrowserConstants.HOME_URL && !url.startsWith("data:text/html", ignoreCase = true)) {
+                startLoadTimeout(tabId, url)
+            }
             if (tabId == activeTabId.value) {
                 _addressInput.value = if (url == BrowserConstants.HOME_URL) "" else url
             }
         }
 
+        override fun onPageCommitVisible(tabId: String, url: String) {
+            cancelLoadTimeout(tabId)
+            tabManager.updateTab(tabId) {
+                it.copy(
+                    hasCommittedContent = true,
+                    errorMessage = null,
+                    networkErrorKind = NetworkErrorKind.NONE,
+                    networkErrorCode = null
+                )
+            }
+        }
+
         override fun onPageFinished(tabId: String, url: String, title: String) {
+            cancelLoadTimeout(tabId)
             tabManager.updateTab(tabId) {
                 RendererRecoveryStateHelper.onPageFinishedSuccessfully(
                     it.copy(
@@ -353,8 +300,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         override fun onProgressChanged(tabId: String, progress: Int) {
-            tabManager.updateTab(tabId) {
-                it.copy(progress = progress, isLoading = progress in 1..99)
+            tabManager.updateTab(tabId) { current ->
+                if (current.errorMessage != null) current
+                else current.copy(progress = progress, isLoading = progress in 1..99)
             }
         }
 
@@ -370,13 +318,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             tabManager.updateTab(tabId) { it.copy(canGoBack = canGoBack, canGoForward = canGoForward) }
         }
 
-        override fun onNetworkError(tabId: String, message: String) {
+        override fun onNetworkError(
+            tabId: String,
+            kind: NetworkErrorKind,
+            errorCode: Int?,
+            failingUrl: String,
+            message: String
+        ) {
+            cancelLoadTimeout(tabId)
             tabManager.updateTab(tabId) {
-                it.copy(isLoading = false, errorMessage = message)
+                it.copy(
+                    isLoading = false,
+                    progress = 0,
+                    hasCommittedContent = false,
+                    networkErrorKind = kind,
+                    networkErrorCode = errorCode,
+                    failingUrl = failingUrl.ifBlank { it.url },
+                    errorMessage = message
+                )
             }
         }
 
         override fun onSslError(tabId: String, message: String, failingUrl: String) {
+            cancelLoadTimeout(tabId)
             tabManager.updateTab(tabId) {
                 it.copy(
                     isLoading = false,
@@ -387,6 +351,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         override fun onHttpsUpgradeFailed(tabId: String, upgradedHttpsUrl: String, originalHttpUrl: String) {
+            cancelLoadTimeout(tabId)
             tabManager.updateTab(tabId) {
                 it.copy(
                     isLoading = false,
@@ -397,6 +362,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         override fun onSafeBrowsingHit(tabId: String, url: String, threatLabel: String) {
+            cancelLoadTimeout(tabId)
             tabManager.updateTab(tabId) {
                 it.copy(
                     isLoading = false,
@@ -486,6 +452,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         override fun onRendererTerminated(tabId: String, didCrash: Boolean) {
+            cancelLoadTimeout(tabId)
             tabManager.updateTab(tabId) { current ->
                 RendererRecoveryStateHelper.onRendererTerminated(
                     tab = current,
@@ -548,24 +515,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _toastMessage.value = "Blocked forced background redirect"
         }
 
-        override fun onUserscriptUrlDetected(url: String) {
-            installUserscriptFromUrl(url)
-        }
-
-        override fun onConfirmUserscriptConnect(
-            scriptName: String,
-            scriptId: String,
-            targetHost: String,
-            onDecision: (Boolean) -> Unit
-        ) {
-            _pendingConnectPrompt.value = UserscriptConnectPrompt(
-                scriptName = scriptName,
-                scriptId = scriptId,
-                targetHost = targetHost,
-                onDecision = onDecision
-            )
-        }
-
         override fun onShowFileChooser(
             filePathCallback: ValueCallback<Array<Uri>>,
             fileChooserParams: WebChromeClient.FileChooserParams?
@@ -586,12 +535,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         context = application,
         incognitoManager = incognitoManager,
         adBlockManager = adBlockManager,
-        extensionManager = extensionManager,
         callbacks = webCallbacks
     )
 
     init {
-        appendStudioLog(BuildLogLevel.INFO, "AKASH Desktop Browser initialized; security hardening & ZIP studio active.")
         AdBlockFilterUpdateWorker.schedulePeriodic(application)
 
         viewModelScope.launch {
@@ -699,6 +646,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeTab(tabId: String) {
+        cancelLoadTimeout(tabId)
         val currentSettings = settings.value
         val (closing, remainingIncognito) = tabManager.closeTab(
             tabId = tabId,
@@ -716,6 +664,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun closeAllTabs() {
         val allIds = tabs.value.map { it.id }
         allIds.forEach { id ->
+            cancelLoadTimeout(id)
             val currentSettings = settings.value
             val (closing, remainingIncognito) = tabManager.closeTab(
                 tabId = id,
@@ -815,17 +764,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 return
             }
             is UrlNavigationPolicy.AllowWeb -> {
-                if ((policy.normalizedUrl.startsWith("http://", true) || policy.normalizedUrl.startsWith("https://", true)) &&
-                    extensionManager.isUserscriptUrl(policy.normalizedUrl)
-                ) {
-                    installUserscriptFromUrl(policy.normalizedUrl)
-                    return
-                }
                 val finalUrl = policy.normalizedUrl
+                val isHome = finalUrl == BrowserConstants.HOME_URL
+                if (isHome) {
+                    cancelLoadTimeout(tab.id)
+                }
                 tabManager.updateTab(tab.id) {
                     it.copy(
                         url = finalUrl,
+                        isLoading = !isHome,
+                        hasCommittedContent = false,
+                        progress = if (isHome) 0 else 12,
                         errorMessage = null,
+                        networkErrorKind = NetworkErrorKind.NONE,
+                        networkErrorCode = null,
+                        failingUrl = if (isHome) null else finalUrl,
                         sslErrorMessage = null,
                         sslErrorFailingUrl = null,
                         httpsUpgradeFailedUrl = null,
@@ -837,8 +790,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         pendingRendererRecovery = false
                     )
                 }
-                _addressInput.value = if (finalUrl == BrowserConstants.HOME_URL) "" else finalUrl
-                if (finalUrl != BrowserConstants.HOME_URL) {
+                _addressInput.value = if (isHome) "" else finalUrl
+                if (!isHome) {
+                    startLoadTimeout(tab.id, finalUrl)
                     webViewPool.findWebView(tab.id)?.let { wv ->
                         webViewPool.loadTabUrl(wv, tab.id, url)
                     }
@@ -893,8 +847,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun refreshOrStop() {
         val tab = activeTab.value ?: return
         if (tab.url == BrowserConstants.HOME_URL) return
-        val wv = webViewPool.findWebView(tab.id) ?: return
-        if (tab.isLoading) wv.stopLoading() else wv.reload()
+        val wv = webViewPool.findWebView(tab.id)
+        if (tab.isLoading) {
+            cancelLoadTimeout(tab.id)
+            wv?.stopLoading()
+            tabManager.updateTab(tab.id) { it.copy(isLoading = false, progress = 0) }
+        } else if (tab.errorMessage != null || !tab.hasCommittedContent || wv == null) {
+            navigateToUrl(tab.failingUrl ?: tab.url)
+        } else {
+            tabManager.updateTab(tab.id) {
+                it.copy(
+                    isLoading = true,
+                    progress = 12,
+                    errorMessage = null,
+                    networkErrorKind = NetworkErrorKind.NONE,
+                    networkErrorCode = null
+                )
+            }
+            startLoadTimeout(tab.id, tab.url)
+            webViewPool.markUserInitiatedNavigation(tab.id)
+            wv.reload()
+        }
     }
 
     fun toggleDesktopMode() {
@@ -1269,15 +1242,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun validateCustomSearchTemplate(template: String): CustomSearchValidation =
         repository.searchEngineRepository.validateCustomTemplate(template)
 
-    fun setBrowserEngine(engineType: BrowserEngineType) {
-        updateSettings { it.copy(browserEngineType = engineType) }
-        if (engineType == BrowserEngineType.GECKOVIEW) {
-            GeckoViewEngine { msg -> _toastMessage.value = msg }.loadUrl(BrowserConstants.HOME_URL)
-        } else {
-            _toastMessage.value = "Switched to System WebView engine"
-        }
-    }
-
     // --- Phase 2 Ad Blocker actions ---
 
     fun updateAdBlockFiltersNow() {
@@ -1342,159 +1306,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Phase 3 Extensions & Userscripts ---
-
-    fun installUserscriptFromUrl(url: String) {
-        viewModelScope.launch {
-            val res = extensionManager.fetchUserscriptFromUrl(url)
-            res.onSuccess { pending ->
-                _pendingUserscriptInstall.value = pending
-                _activeModal.value = BrowserModal.EXTENSIONS
-            }.onFailure { err ->
-                _toastMessage.value = "Userscript load failed: ${err.message ?: "Error"}"
-            }
-        }
-    }
-
-    fun installUserscriptFromUri(uri: Uri) {
-        viewModelScope.launch {
-            val res = extensionManager.readUserscriptFromUri(uri)
-            res.onSuccess { pending ->
-                _pendingUserscriptInstall.value = pending
-                _activeModal.value = BrowserModal.EXTENSIONS
-            }.onFailure { err ->
-                _toastMessage.value = "Userscript file error: ${err.message ?: "Error"}"
-            }
-        }
-    }
-
-    fun prepareUserscriptFromCode(code: String) {
-        if (code.isBlank()) return
-        runCatching {
-            extensionManager.prepareUserscriptFromCode(code)
-        }.onSuccess {
-            _pendingUserscriptInstall.value = it
-        }.onFailure { err ->
-            _toastMessage.value = err.message ?: "Invalid userscript"
-        }
-    }
-
-    fun confirmInstallUserscript() {
-        val pending = _pendingUserscriptInstall.value ?: return
-        viewModelScope.launch {
-            val saved = extensionManager.installUserscript(pending)
-            _pendingUserscriptInstall.value = null
-            _toastMessage.value = "Installed userscript: ${saved.name}"
-        }
-    }
-
-    fun dismissPendingUserscript() {
-        _pendingUserscriptInstall.value = null
-    }
-
-    fun openEditUserscript(script: UserscriptEntity?) {
-        _editingUserscript.value = script
-    }
-
-    fun saveEditedUserscript(script: UserscriptEntity, newSource: String) {
-        viewModelScope.launch {
-            val pending = extensionManager.prepareUserscriptFromCode(newSource)
-            extensionManager.installUserscript(pending, existingId = script.id)
-            _editingUserscript.value = null
-            _toastMessage.value = "Saved changes to ${pending.metadata.name}"
-        }
-    }
-
-    fun toggleUserscriptEnabled(script: UserscriptEntity, enabled: Boolean) {
-        viewModelScope.launch { extensionManager.setUserscriptEnabled(script, enabled) }
-    }
-
-    fun deleteUserscript(id: String) {
-        viewModelScope.launch {
-            extensionManager.deleteUserscript(id)
-            _toastMessage.value = "Userscript removed"
-        }
-    }
-
-    fun checkForUserscriptUpdates() {
-        viewModelScope.launch {
-            val res = extensionManager.checkForUserscriptUpdates()
-            res.onSuccess { candidates ->
-                if (candidates.isEmpty()) {
-                    _toastMessage.value = "All userscripts are up to date"
-                } else {
-                    _pendingUserscriptUpdates.value = candidates
-                }
-            }.onFailure {
-                _toastMessage.value = "Userscript update check failed"
-            }
-        }
-    }
-
-    fun approveUserscriptUpdate(update: PendingUserscriptUpdate) {
-        viewModelScope.launch {
-            val saved = extensionManager.approveUserscriptUpdate(update)
-            _pendingUserscriptUpdates.value =
-                _pendingUserscriptUpdates.value.filterNot { it.existing.id == update.existing.id }
-            _toastMessage.value = "Updated userscript: ${saved.name} v${saved.version}"
-        }
-    }
-
-    fun dismissUserscriptUpdate(scriptId: String) {
-        _pendingUserscriptUpdates.value =
-            _pendingUserscriptUpdates.value.filterNot { it.existing.id == scriptId }
-    }
-
-    fun resolveUserscriptConnect(allow: Boolean) {
-        val prompt = _pendingConnectPrompt.value ?: return
-        _pendingConnectPrompt.value = null
-        prompt.onDecision(allow)
-    }
-
-    fun searchFirefoxAddons(query: String) {
-        viewModelScope.launch {
-            _isSearchingAddons.value = true
-            extensionManager.searchMozillaAddons(query)
-                .onSuccess { list -> _amoAddons.value = list }
-                .onFailure { _toastMessage.value = "Unable to search Mozilla Add-ons right now" }
-            _isSearchingAddons.value = false
-        }
-    }
-
-    fun requestInstallAddon(item: FirefoxAddonCatalogItem) {
-        _pendingAddonInstall.value = item
-    }
-
-    fun confirmInstallAddon() {
-        val pending = _pendingAddonInstall.value ?: return
-        viewModelScope.launch {
-            runCatching {
-                extensionManager.installFirefoxAddon(pending)
-            }.onSuccess {
-                _pendingAddonInstall.value = null
-                _toastMessage.value = "Saved add-on ${pending.name} (requires GeckoView runtime for .xpi execution)"
-            }.onFailure { err ->
-                _pendingAddonInstall.value = null
-                _toastMessage.value = err.message ?: "Blocked untrusted add-on source"
-            }
-        }
-    }
-
-    fun dismissPendingAddon() {
-        _pendingAddonInstall.value = null
-    }
-
-    fun toggleAddonEnabled(addon: InstalledAddonEntity, enabled: Boolean) {
-        viewModelScope.launch { extensionManager.setAddonEnabled(addon, enabled) }
-    }
-
-    fun uninstallAddon(id: String) {
-        viewModelScope.launch {
-            extensionManager.uninstallAddon(id)
-            _toastMessage.value = "Add-on removed"
-        }
-    }
-
     // --- Phase 6 Theme & Window Controls ---
 
     fun cycleThemeMode() {
@@ -1541,9 +1352,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun openModal(modal: BrowserModal) {
         _showSuggestions.value = false
         _activeModal.value = modal
-        if (modal == BrowserModal.PROJECT_STUDIO && _studioState.value.fileIndex.isEmpty()) {
-            previewProjectFiles(openPanel = false)
-        }
     }
 
     fun clearToast() {
@@ -1568,6 +1376,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val target = tabs.value.firstOrNull { it.id == tabId } ?: return
         webViewPool.evictTabForRecovery(tabId)
         if (target.url == BrowserConstants.HOME_URL || target.url.isBlank()) {
+            cancelLoadTimeout(tabId)
             tabManager.updateTab(tabId) {
                 RendererRecoveryStateHelper.onPageFinishedSuccessfully(it)
             }
@@ -1576,7 +1385,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tabManager.updateTab(tabId) {
             RendererRecoveryStateHelper.clearForManualReload(it)
         }
-        webViewPool.findWebView(tabId)?.loadUrl(target.url)
+        startLoadTimeout(tabId, target.url)
+        webViewPool.findWebView(tabId)?.let { wv ->
+            webViewPool.loadTabUrl(wv, tabId, target.url)
+        }
     }
 
     fun enableCompatibilityRenderingAndReload(tabId: String?) {
@@ -1659,191 +1471,41 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Project Studio Actions ---
-
-    fun openProjectStudio(panel: StudioPanel = StudioPanel.OVERVIEW) {
-        _showSuggestions.value = false
-        _activeModal.value = BrowserModal.PROJECT_STUDIO
-        _studioState.value = _studioState.value.copy(activePanel = panel)
-        if (_studioState.value.fileIndex.isEmpty()) {
-            previewProjectFiles(openPanel = false)
-        }
-    }
-
-    fun setStudioPanel(panel: StudioPanel) {
-        _studioState.value = _studioState.value.copy(activePanel = panel)
-    }
-
-    fun previewProjectFiles(openPanel: Boolean = true) {
-        viewModelScope.launch {
-            _studioState.value = _studioState.value.copy(
-                isBusy = true,
-                activePanel = if (openPanel) StudioPanel.PREVIEW else _studioState.value.activePanel
-            )
-            appendStudioLog(BuildLogLevel.INFO, "Indexing Android Studio project files inside bundled ZIP...")
-            val result = projectExportRepository.loadProjectFileIndex()
-            result.onSuccess { entries ->
-                val defaultFile = entries.firstOrNull { it.path == "app/build.gradle.kts" }
-                    ?: entries.firstOrNull { it.path == ".github/workflows/android-build.yml" }
-                    ?: entries.firstOrNull()
-                val content = defaultFile?.let {
-                    projectExportRepository.readProjectFileContent(it.path).getOrNull()
+    private fun startLoadTimeout(tabId: String, targetUrl: String) {
+        cancelLoadTimeout(tabId)
+        loadTimeoutJobs[tabId] = viewModelScope.launch {
+            delay(25_000L)
+            val current = tabs.value.firstOrNull { it.id == tabId } ?: return@launch
+            if (current.isLoading &&
+                !current.hasCommittedContent &&
+                current.errorMessage == null &&
+                current.sslErrorMessage == null &&
+                current.httpsUpgradeFailedUrl == null &&
+                current.safeBrowsingWarningUrl == null &&
+                current.rendererTerminatedMessage == null &&
+                current.url != BrowserConstants.HOME_URL
+            ) {
+                webViewPool.findWebView(tabId)?.stopLoading()
+                tabManager.updateTab(tabId) {
+                    it.copy(
+                        isLoading = false,
+                        progress = 0,
+                        hasCommittedContent = false,
+                        networkErrorKind = NetworkErrorKind.TIMED_OUT,
+                        networkErrorCode = -8,
+                        failingUrl = targetUrl,
+                        errorMessage = WebErrorClassifier.friendlyMessage(
+                            NetworkErrorKind.TIMED_OUT,
+                            "ERR_TIMED_OUT"
+                        )
+                    )
                 }
-                _studioState.value = _studioState.value.copy(
-                    isBusy = false,
-                    fileIndex = entries,
-                    selectedFilePath = defaultFile?.path,
-                    selectedFileContent = content
-                )
-                appendStudioLog(BuildLogLevel.SUCCESS, "Indexed ${entries.size} source, Gradle, wrapper, and resource files.")
-            }.onFailure { err ->
-                _studioState.value = _studioState.value.copy(isBusy = false)
-                appendStudioLog(BuildLogLevel.ERROR, "Failed to preview project files: ${err.message}")
-                _toastMessage.value = "Project preview failed: ${err.message}"
             }
         }
     }
 
-    fun selectPreviewFile(path: String) {
-        viewModelScope.launch {
-            _studioState.value = _studioState.value.copy(isBusy = true, selectedFilePath = path)
-            val content = projectExportRepository.readProjectFileContent(path)
-                .getOrElse { "Unable to load $path: ${it.message}" }
-            _studioState.value = _studioState.value.copy(
-                isBusy = false,
-                selectedFileContent = content
-            )
-        }
-    }
-
-    fun validateProjectArchive() {
-        viewModelScope.launch {
-            _studioState.value = _studioState.value.copy(
-                isBusy = true,
-                activePanel = StudioPanel.VALIDATION
-            )
-            appendStudioLog(BuildLogLevel.INFO, "Running project structure, manifest, Gradle, and ZIP integrity validation...")
-            val report = projectExportRepository.validateProject(_studioState.value.lastZipExportMessage)
-            _studioState.value = _studioState.value.copy(
-                isBusy = false,
-                validationReport = report
-            )
-            if (report.errors.isEmpty()) {
-                appendStudioLog(
-                    BuildLogLevel.SUCCESS,
-                    "Validation passed: ${report.totalFiles} files verified, ZIP=${report.zipAssetBytes} bytes, 0 leaked build caches."
-                )
-            } else {
-                appendStudioLog(
-                    BuildLogLevel.WARN,
-                    "Validation reported ${report.errors.size} issue(s): ${report.errors.joinToString("; ")}"
-                )
-            }
-        }
-    }
-
-    fun handleZipSavedToUri(uri: Uri) {
-        viewModelScope.launch {
-            _studioState.value = _studioState.value.copy(isBusy = true)
-            appendStudioLog(BuildLogLevel.INFO, "Exporting ${ProjectExportRepository.EXPORT_ZIP_FILE_NAME} to selected folder...")
-            val exportRes = projectExportRepository.exportZipToUri(uri)
-            exportRes.onSuccess { bytes ->
-                val msg = "Exported ${ProjectExportRepository.EXPORT_ZIP_FILE_NAME} ($bytes bytes)"
-                appendStudioLog(BuildLogLevel.SUCCESS, msg)
-                val refreshed = projectExportRepository.validateProject(msg)
-                _studioState.value = _studioState.value.copy(
-                    isBusy = false,
-                    lastZipExportMessage = msg,
-                    validationReport = refreshed
-                )
-                _toastMessage.value = msg
-            }.onFailure { err ->
-                val msg = "ZIP export failed: ${err.message ?: "unknown error"}"
-                appendStudioLog(BuildLogLevel.ERROR, msg)
-                _studioState.value = _studioState.value.copy(isBusy = false, lastZipExportMessage = msg)
-                _toastMessage.value = msg
-            }
-        }
-    }
-
-    fun prepareShareableZip(onReady: (File) -> Unit) {
-        viewModelScope.launch {
-            _studioState.value = _studioState.value.copy(isBusy = true)
-            appendStudioLog(BuildLogLevel.INFO, "Preparing verified ZIP export for sharing...")
-            val res = projectExportRepository.exportZipToShareableCache()
-            res.onSuccess { file ->
-                val msg = "Shareable ZIP ready (${file.length()} bytes): ${file.name}"
-                appendStudioLog(BuildLogLevel.SUCCESS, msg)
-                _studioState.value = _studioState.value.copy(
-                    isBusy = false,
-                    shareableZipFile = file,
-                    lastZipExportMessage = msg
-                )
-                onReady(file)
-            }.onFailure { err ->
-                val msg = "ZIP export preparation failed: ${err.message}"
-                appendStudioLog(BuildLogLevel.ERROR, msg)
-                _studioState.value = _studioState.value.copy(isBusy = false)
-                _toastMessage.value = msg
-            }
-        }
-    }
-
-    fun runApkBuildAction(isRelease: Boolean) {
-        viewModelScope.launch {
-            val label = if (isRelease) "Release APK" else "Debug APK"
-            _studioState.value = _studioState.value.copy(
-                isBusy = true,
-                activePanel = StudioPanel.APK_GUIDE
-            )
-            appendStudioLog(BuildLogLevel.INFO, "Starting $label pre-flight validation and environment check...")
-            val res = projectExportRepository.runApkBuildCheck(isRelease)
-            _studioState.value = _studioState.value.copy(
-                isBusy = false,
-                apkResult = res
-            )
-            appendStudioLog(
-                level = if (res.apkAvailableOnDevice) BuildLogLevel.SUCCESS else BuildLogLevel.WARN,
-                message = res.summary
-            )
-            _toastMessage.value = if (res.apkAvailableOnDevice) {
-                "$label ready"
-            } else {
-                "Android SDK compiler unavailable on-device — use exported ZIP + GitHub Actions"
-            }
-        }
-    }
-
-    fun checkApkDownloadAction(onOpenApk: (File) -> Unit) {
-        viewModelScope.launch {
-            val existing = projectExportRepository.findCompiledApkOnDevice()
-            if (existing != null) {
-                appendStudioLog(BuildLogLevel.SUCCESS, "Opening APK artifact: ${existing.absolutePath}")
-                onOpenApk(existing)
-            } else {
-                appendStudioLog(
-                    BuildLogLevel.WARN,
-                    "Download APK requested: no compiled APK found in app storage (on-device compilation is unavailable in Android OS sandbox). Showing cloud build instructions."
-                )
-                val res = projectExportRepository.runApkBuildCheck(isRelease = false)
-                _studioState.value = _studioState.value.copy(
-                    activePanel = StudioPanel.APK_GUIDE,
-                    apkResult = res
-                )
-                _toastMessage.value = "No on-device APK generated; export ZIP and run GitHub Actions to download APK"
-            }
-        }
-    }
-
-    private fun appendStudioLog(level: BuildLogLevel, message: String) {
-        val entry = BuildLogEntry(
-            timestamp = projectExportRepository.currentLogTimestamp(),
-            level = level,
-            message = message
-        )
-        _studioState.value = _studioState.value.copy(
-            logs = (_studioState.value.logs + entry).takeLast(120)
-        )
+    private fun cancelLoadTimeout(tabId: String) {
+        loadTimeoutJobs.remove(tabId)?.cancel()
     }
 
     private fun syncAddressToActiveTab() {
@@ -1859,6 +1521,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        loadTimeoutJobs.values.forEach { it.cancel() }
+        loadTimeoutJobs.clear()
         webViewPool.destroyAll()
         super.onCleared()
     }

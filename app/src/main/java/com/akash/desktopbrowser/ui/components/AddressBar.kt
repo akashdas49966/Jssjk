@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,12 +18,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -43,6 +42,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -52,6 +52,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.SuggestionItem
+import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
 import com.example.R
 
@@ -89,23 +90,24 @@ fun AddressBar(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isCompactChrome) 30.dp else 34.dp),
-            shape = RoundedCornerShape(17.dp),
+                .height(if (isCompactChrome) 36.dp else 38.dp),
+            shape = RoundedCornerShape(19.dp),
             color = palette.addressBarFill,
             border = BorderStroke(
                 width = if (isFocused) 1.5.dp else 1.dp,
-                color = if (isFocused) palette.accentBlue else palette.addressBarBorder.copy(alpha = 0.7f)
+                color = if (isFocused) palette.accentBlue else palette.addressBarBorder.copy(alpha = 0.65f)
             )
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isCompactChrome) 8.dp else 10.dp),
+                    .padding(horizontal = if (isCompactChrome) 10.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(13.dp))
                         .clickable(onClick = onSecurityBadgeClick)
                         .testTag("security_badge_button"),
                     contentAlignment = Alignment.Center
@@ -115,25 +117,25 @@ fun AddressBar(
                             imageVector = Icons.Default.Warning,
                             contentDescription = "SSL certificate error",
                             tint = palette.dangerRed,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         isHome -> Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = "Search or enter URL",
                             tint = palette.secondaryText,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         isHttps -> Icon(
                             imageVector = Icons.Default.Lock,
                             contentDescription = "Secure HTTPS connection",
                             tint = palette.secureGreen,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         else -> Icon(
-                            imageVector = Icons.Default.Public,
+                            imageVector = AppIcons.Language(),
                             contentDescription = "Unencrypted HTTP connection",
                             tint = palette.secondaryText,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -150,7 +152,7 @@ fun AddressBar(
                         Text(
                             text = stringResource(R.string.address_placeholder, searchEngineName),
                             color = palette.secondaryText,
-                            fontSize = if (isCompactChrome) 12.sp else 13.sp,
+                            fontSize = if (isCompactChrome) 13.sp else 13.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -161,7 +163,7 @@ fun AddressBar(
                         singleLine = true,
                         textStyle = TextStyle(
                             color = palette.primaryText,
-                            fontSize = if (isCompactChrome) 12.sp else 13.sp
+                            fontSize = if (isCompactChrome) 13.sp else 13.5.sp
                         ),
                         cursorBrush = SolidColor(palette.accentBlue),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
@@ -179,16 +181,22 @@ fun AddressBar(
                 }
 
                 if (input.isNotEmpty() && isFocused) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Clear address bar",
-                        tint = palette.secondaryText,
+                    Box(
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(13.dp))
                             .clickable { onInputChange("") }
-                            .testTag("clear_address_button")
-                    )
-                    Spacer(Modifier.width(6.dp))
+                            .testTag("clear_address_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear address bar",
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
                 }
 
                 if (zoomPercent != 100 && !isCompactChrome) {
@@ -197,6 +205,7 @@ fun AddressBar(
                         color = palette.toolbarBackground,
                         modifier = Modifier
                             .padding(end = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onZoomClick)
                             .testTag("zoom_pill_button")
                     ) {
@@ -204,7 +213,8 @@ fun AddressBar(
                             text = "$zoomPercent%",
                             color = palette.secondaryText,
                             fontSize = 11.sp,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
                 }
@@ -215,62 +225,71 @@ fun AddressBar(
                         color = if (isDesktopMode) palette.accentBlue.copy(alpha = 0.14f) else palette.toolbarBackground,
                         modifier = Modifier
                             .padding(end = 6.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onToggleDesktopMode)
                             .testTag("desktop_mode_toggle_pill")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.DesktopWindows,
+                                imageVector = AppIcons.DesktopWindows(),
                                 contentDescription = if (isDesktopMode) "Desktop user agent active" else "Mobile user agent active",
                                 tint = if (isDesktopMode) palette.accentBlue else palette.secondaryText,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Spacer(Modifier.width(3.dp))
                             Text(
                                 text = if (isDesktopMode) "PC" else "Mob",
                                 color = if (isDesktopMode) palette.accentBlue else palette.secondaryText,
-                                fontSize = 10.sp
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                 }
 
-                Icon(
-                    imageVector = if (isBookmarked) Icons.Default.Star else Icons.Default.StarBorder,
-                    contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark this page",
-                    tint = if (isBookmarked) palette.accentBlue else palette.secondaryText,
+                Box(
                     modifier = Modifier
-                        .size(18.dp)
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable(onClick = onToggleBookmark)
-                        .testTag("bookmark_star_button")
-                )
+                        .testTag("bookmark_star_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isBookmarked) Icons.Default.Star else AppIcons.StarBorder(),
+                        contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark this page",
+                        tint = if (isBookmarked) palette.accentBlue else palette.secondaryText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
         if (showSuggestions && suggestions.isNotEmpty()) {
             Popup(
                 alignment = Alignment.TopStart,
-                offset = IntOffset(0, 96),
+                offset = IntOffset(0, 108),
                 onDismissRequest = onDismissSuggestions,
                 properties = PopupProperties(focusable = false)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.toolbarBackground,
-                    shadowElevation = 8.dp,
-                    border = BorderStroke(1.dp, palette.dividerColor),
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.menuBackground,
+                    shadowElevation = 10.dp,
+                    border = BorderStroke(1.dp, palette.dividerColor.copy(alpha = 0.75f)),
                     modifier = Modifier
-                        .fillMaxWidth(0.92f)
-                        .padding(horizontal = 8.dp)
+                        .fillMaxWidth(0.94f)
+                        .padding(horizontal = 6.dp)
                 ) {
-                    Column {
+                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
                         suggestions.forEachIndexed { idx, item ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clickable {
                                         focusManager.clearFocus()
                                         onSuggestionSelected(item)
@@ -279,17 +298,17 @@ fun AddressBar(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = if (item.url != null) Icons.Default.Public else Icons.Default.Search,
+                                    imageVector = if (item.url != null) AppIcons.Language() else Icons.Default.Search,
                                     contentDescription = "Suggestion",
-                                    tint = palette.secondaryText,
-                                    modifier = Modifier.size(16.dp)
+                                    tint = if (item.url != null) palette.accentBlue else palette.secondaryText,
+                                    modifier = Modifier.size(17.dp)
                                 )
-                                Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = item.text,
                                         color = palette.primaryText,
-                                        fontSize = 13.sp,
+                                        fontSize = 13.5.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -297,7 +316,7 @@ fun AddressBar(
                                         Text(
                                             text = item.subtitle,
                                             color = palette.secondaryText,
-                                            fontSize = 11.sp,
+                                            fontSize = 11.5.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -305,7 +324,10 @@ fun AddressBar(
                                 }
                             }
                             if (idx < suggestions.lastIndex) {
-                                HorizontalDivider(color = palette.dividerColor.copy(alpha = 0.5f))
+                                HorizontalDivider(
+                                    color = palette.dividerColor.copy(alpha = 0.45f),
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
                             }
                         }
                     }
