@@ -105,7 +105,7 @@ class MainActivity : FragmentActivity() {
         val callback = viewModel.pendingFileChooserCallback
         viewModel.pendingFileChooserCallback = null
         if (callback != null) {
-            val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            val uris = parseFileChooserUris(result.resultCode, result.data)
             callback.onReceiveValue(uris)
         }
     }
@@ -300,15 +300,20 @@ class MainActivity : FragmentActivity() {
 
         viewModel.pendingFileChooserAction = { callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams? ->
             try {
-                viewModel.pendingFileChooserCallback?.onReceiveValue(null)
+                runCatching { viewModel.pendingFileChooserCallback?.onReceiveValue(null) }
                 viewModel.pendingFileChooserCallback = callback
+                val allowMultiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
                 val chooserIntent = params?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
                 }
+                if (allowMultiple) {
+                    chooserIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
                 fileChooserLauncher.launch(chooserIntent)
                 true
             } catch (_: Exception) {
+                runCatching { viewModel.pendingFileChooserCallback?.onReceiveValue(null) }
                 viewModel.pendingFileChooserCallback = null
                 false
             }
@@ -495,7 +500,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             viewModel.onTrimMemory()
         }
     }
@@ -778,7 +783,7 @@ class MainActivity : FragmentActivity() {
             decor?.removeView(view)
         }
         customVideoView = null
-        customViewCallback?.onCustomViewHidden()
+        runCatching { customViewCallback?.onCustomViewHidden() }
         customViewCallback = null
         isVideoFullscreen = false
         applySystemBarsFullscreen(isWindowFullscreen)
@@ -882,5 +887,26 @@ class MainActivity : FragmentActivity() {
         private const val MENU_ID_SEARCH_WITH_ENGINE = 0x51A01
         private const val ACTION_PIP_PLAY_PAUSE = "com.akash.desktopbrowser.PIP_PLAY_PAUSE"
         private const val ACTION_PIP_EXPAND = "com.akash.desktopbrowser.PIP_EXPAND"
+
+        fun parseFileChooserUris(resultCode: Int, data: Intent?): Array<Uri>? {
+            val nativeParsed = runCatching {
+                WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+            }.getOrNull()
+            if (nativeParsed != null && nativeParsed.isNotEmpty()) {
+                return nativeParsed
+            }
+            if (resultCode != RESULT_OK || data == null) return null
+            val uris = ArrayList<Uri>()
+            val clipData = data.clipData
+            if (clipData != null) {
+                for (i in 0 until clipData.itemCount) {
+                    clipData.getItemAt(i)?.uri?.let { uris.add(it) }
+                }
+            }
+            if (uris.isEmpty()) {
+                data.data?.let { uris.add(it) }
+            }
+            return if (uris.isNotEmpty()) uris.toTypedArray() else null
+        }
     }
 }

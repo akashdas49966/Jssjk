@@ -15,6 +15,7 @@ object SecurityUtils {
     const val MAX_FILENAME_LENGTH = 120
     const val MAX_USERSCRIPT_BYTES = 2 * 1024 * 1024 // 2 MB
     const val MAX_FILTER_LIST_BYTES = 25 * 1024 * 1024 // 25 MB
+    const val MAX_IN_MEMORY_DOWNLOAD_BYTES = 25 * 1024 * 1024 // 25 MB
 
     val CONFIRMABLE_EXTERNAL_SCHEMES = setOf("mailto", "tel", "intent")
     val BLOCKED_DANGEROUS_SCHEMES = setOf("javascript", "data", "file", "vbscript", "blob")

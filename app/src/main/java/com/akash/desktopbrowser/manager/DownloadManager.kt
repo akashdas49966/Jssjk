@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import androidx.core.app.NotificationCompat
@@ -173,6 +174,123 @@ class BrowserDownloadManager(
             isResumeAttempt = false
         )
         record
+    }
+
+    suspend fun enqueueDataUrlDownload(
+        dataUrl: String,
+        fileName: String,
+        mimeType: String = "",
+        sourceHost: String = "",
+        wifiOnly: Boolean = false,
+        notificationsEnabled: Boolean = true
+    ): Result<DownloadItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (wifiOnly && !isUnmeteredWifiConnected()) {
+                error("Wi-Fi only downloads enabled and no Wi-Fi connection is active")
+            }
+            val decoded = decodeDataUrl(dataUrl, mimeType)
+                ?: error("Invalid or oversized data/blob download (max 25 MB)")
+            enqueueBytesDownload(
+                bytes = decoded.bytes,
+                fileName = fileName,
+                mimeType = decoded.mimeType,
+                sourceUrl = "data:${decoded.mimeType}",
+                sourceHost = sourceHost,
+                notificationsEnabled = notificationsEnabled
+            ).getOrThrow()
+        }
+    }
+
+    suspend fun enqueueBytesDownload(
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String,
+        sourceUrl: String,
+        sourceHost: String,
+        notificationsEnabled: Boolean = true
+    ): Result<DownloadItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(bytes.isNotEmpty()) { "Downloaded file is empty" }
+            require(bytes.size <= SecurityUtils.MAX_IN_MEMORY_DOWNLOAD_BYTES) {
+                "Downloaded file exceeds 25 MB limit"
+            }
+            val id = UUID.randomUUID().toString()
+            val resolvedMime = resolveMimeType(fileName, mimeType)
+            val cleanedName = extractFileName(
+                url = sourceUrl,
+                contentDisposition = null,
+                fallbackName = fileName,
+                mimeType = resolvedMime
+            )
+            val existingNames = runCatching { repository.downloadsFlow.first() }
+                .getOrDefault(emptyList())
+                .map { it.fileName }
+            val uniqueName = resolveUniqueFileName(cleanedName, existingNames)
+            val finalMime = resolveMimeType(uniqueName, resolvedMime)
+
+            val tempFile = File(partialDir(), "$id.part")
+            try {
+                tempFile.writeBytes(bytes)
+                val publishedUri = publishCompletedFile(tempFile, uniqueName, finalMime)
+                if (publishedUri == null || !verifyReadableUri(publishedUri)) {
+                    error("Could not save downloaded file into Downloads")
+                }
+                val item = DownloadItem(
+                    id = id,
+                    downloadManagerId = -1L,
+                    fileName = uniqueName,
+                    url = sourceUrl.take(256),
+                    mimeType = finalMime,
+                    bytesDownloaded = bytes.size.toLong(),
+                    totalBytes = bytes.size.toLong(),
+                    speedBytesPerSec = 0L,
+                    state = DownloadState.COMPLETED,
+                    localUri = publishedUri.toString(),
+                    failureReason = "",
+                    sourceHost = sourceHost.lowercase(Locale.ROOT),
+                    supportsPauseResume = false,
+                    timestamp = System.currentTimeMillis()
+                )
+                repository.saveDownload(item)
+                if (notificationsEnabled) {
+                    postCompletedNotification(item)
+                }
+                item
+            } finally {
+                runCatching { tempFile.delete() }
+            }
+        }
+    }
+
+    suspend fun recoverOrphanedDownloads() = withContext(Dispatchers.IO) {
+        val current = runCatching { repository.downloadsFlow.first() }.getOrDefault(emptyList())
+        current.forEach { item ->
+            if (item.downloadManagerId < 0L &&
+                (item.state == DownloadState.DOWNLOADING || item.state == DownloadState.PENDING) &&
+                !activeJobs.containsKey(item.id)
+            ) {
+                val partFile = File(partialDir(), "${item.id}.part")
+                if (item.supportsPauseResume && partFile.exists() && partFile.length() > 0L) {
+                    repository.saveDownload(
+                        item.copy(
+                            bytesDownloaded = partFile.length(),
+                            speedBytesPerSec = 0L,
+                            state = DownloadState.PAUSED,
+                            failureReason = ""
+                        )
+                    )
+                } else {
+                    runCatching { partFile.delete() }
+                    repository.saveDownload(
+                        item.copy(
+                            speedBytesPerSec = 0L,
+                            state = DownloadState.FAILED,
+                            failureReason = "Interrupted before completion — tap Retry"
+                        )
+                    )
+                }
+            }
+        }
     }
 
     private fun startOrResumeStreamingJob(
@@ -799,6 +917,40 @@ class BrowserDownloadManager(
         const val EXTRA_OPEN_DOWNLOADS = "extra_open_downloads"
         private const val PROGRESS_TICK_MS = 350L
         private const val DB_PERSIST_TICK_MS = 1200L
+
+        data class DecodedDataUrl(val mimeType: String, val bytes: ByteArray)
+
+        fun decodeDataUrl(
+            dataUrl: String,
+            fallbackMime: String = "application/octet-stream",
+            maxBytes: Int = SecurityUtils.MAX_IN_MEMORY_DOWNLOAD_BYTES
+        ): DecodedDataUrl? {
+            val trimmed = dataUrl.trim()
+            if (!trimmed.startsWith("data:", ignoreCase = true)) return null
+            val commaIdx = trimmed.indexOf(',')
+            if (commaIdx < 5) return null
+            val header = trimmed.substring(5, commaIdx)
+            val payload = trimmed.substring(commaIdx + 1)
+            val isBase64 = header.endsWith(";base64", ignoreCase = true) ||
+                header.split(';').any { it.trim().equals("base64", ignoreCase = true) }
+            val rawMime = header.split(';')
+                .firstOrNull { it.isNotBlank() && !it.equals("base64", ignoreCase = true) }
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: fallbackMime.ifBlank { "text/plain" }
+
+            val bytes = if (isBase64) {
+                if (payload.length > (maxBytes * 4L / 3L) + 128L) return null
+                runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull() ?: return null
+            } else {
+                if (payload.length > maxBytes * 3L) return null
+                runCatching {
+                    URLDecoder.decode(payload, Charsets.UTF_8.name()).toByteArray(Charsets.UTF_8)
+                }.getOrNull() ?: payload.toByteArray(Charsets.UTF_8)
+            }
+            if (bytes.isEmpty() || bytes.size > maxBytes) return null
+            return DecodedDataUrl(mimeType = rawMime, bytes = bytes)
+        }
 
         fun extractFileName(
             url: String,

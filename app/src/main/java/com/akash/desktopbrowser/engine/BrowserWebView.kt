@@ -1,6 +1,7 @@
 package com.akash.desktopbrowser.engine
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -16,6 +17,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -27,6 +29,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.webkit.SafeBrowsingResponseCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebResourceErrorCompat
@@ -93,6 +96,13 @@ interface WebEngineCallbacks {
         sourceHost: String,
         isIncognito: Boolean
     )
+    fun onDataUrlDownloadRequested(
+        dataUrl: String,
+        fileName: String,
+        mimeType: String,
+        sourceHost: String,
+        isIncognito: Boolean
+    )
     fun onOpenNewTab(url: String, isIncognito: Boolean)
     fun onPopupBlocked(tabId: String)
     fun onRedirectBlocked(tabId: String, targetUrl: String)
@@ -112,18 +122,25 @@ class BrowserWebViewPool(
     private val adBlockManager: AdBlockManager,
     private val callbacks: WebEngineCallbacks
 ) {
-    private val maxLiveWebViews = 4
+    private val maxLiveWebViews: Int by lazy { computeRecommendedPoolLimit(context) }
     private val liveViews = LinkedHashMap<String, WebView>(8, 0.75f, true)
     private val savedStates = mutableMapOf<String, Bundle>()
-    private val tabMeta = mutableMapOf<String, BrowserTab>()
-    private val pageHosts = mutableMapOf<String, String>()
-    private val pageStartTimestamps = mutableMapOf<String, Long>()
-    private val lastUserTouchTimestamps = mutableMapOf<String, Long>()
-    private val lastBrowserNavTimestamps = mutableMapOf<String, Long>()
+    private val tabMeta = ConcurrentHashMap<String, BrowserTab>()
+    private val pageHosts = ConcurrentHashMap<String, String>()
+    private val pageStartTimestamps = ConcurrentHashMap<String, Long>()
+    private val lastUserTouchTimestamps = ConcurrentHashMap<String, Long>()
+    private val lastBrowserNavTimestamps = ConcurrentHashMap<String, Long>()
     private val committedVisualTabs = ConcurrentHashMap.newKeySet<String>()
     private val lastMainFrameErrorTimestamps = ConcurrentHashMap<String, Long>()
     private val currentMainFrameUrls = ConcurrentHashMap<String, String>()
     private val cosmeticDocStartHandlers = mutableMapOf<String, ScriptHandler>()
+    private val blobBridgeNonces = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var activeTabId: String? = null
+
+    @Volatile
+    private var lastAppliedGlobalAcceptCookie: Boolean? = null
 
     // Security state (session-only for SSL bypass or temporary HTTP fallback)
     private val sessionAllowedHttpHosts = ConcurrentHashMap.newKeySet<String>()
@@ -266,10 +283,12 @@ class BrowserWebViewPool(
     fun getOrCreateWebView(tab: BrowserTab, settings: BrowserSettings): WebView {
         currentSettings = settings
         tabMeta[tab.id] = tab
+        activeTabId = tab.id
 
         liveViews[tab.id]?.let { existing ->
             (existing.parent as? ViewGroup)?.removeView(existing)
             applySettings(existing, tab, settings)
+            setActiveTab(tab.id)
             return existing
         }
 
@@ -280,15 +299,28 @@ class BrowserWebViewPool(
 
         val saved = savedStates.remove(tab.id)
         val pendingInitial = pendingInitialHttpUrls.remove(tab.id)
-        if (saved != null) {
-            webView.restoreState(saved)
+        val restored = if (saved != null) {
+            runCatching { webView.restoreState(saved) }.getOrNull()
         } else {
+            null
+        }
+        if (restored == null) {
             val targetUrl = pendingInitial ?: tab.url
             if (targetUrl != BrowserConstants.HOME_URL && targetUrl.isNotBlank()) {
                 loadTabUrl(webView, tab.id, targetUrl)
             }
         }
+        setActiveTab(tab.id)
         return webView
+    }
+
+    fun setActiveTab(tabId: String) {
+        activeTabId = tabId
+        liveViews.forEach { (id, wv) ->
+            runCatching {
+                if (id == tabId) wv.onResume() else wv.onPause()
+            }
+        }
     }
 
     fun loadTabUrl(webView: WebView, tabId: String, rawUrl: String) {
@@ -386,14 +418,13 @@ class BrowserWebViewPool(
     fun evictTabForRecovery(tabId: String) {
         clearPendingSecurityHandlers(tabId)
         cosmeticDocStartHandlers.remove(tabId)?.remove()
+        blobBridgeNonces.remove(tabId)
         savedStates.remove(tabId)
         currentMainFrameUrls.remove(tabId)
         committedVisualTabs.remove(tabId)
         lastMainFrameErrorTimestamps.remove(tabId)
         liveViews.remove(tabId)?.let { oldView ->
-            (oldView.parent as? ViewGroup)?.removeView(oldView)
-            runCatching { oldView.stopLoading() }
-            runCatching { oldView.destroy() }
+            disposeWebViewSafely(oldView)
         }
     }
 
@@ -447,8 +478,8 @@ class BrowserWebViewPool(
         ws.javaScriptEnabled = effectiveJs
         ws.loadsImagesAutomatically = effectiveLoadImages
         ws.blockNetworkImage = !effectiveLoadImages
-        ws.domStorageEnabled = !tab.isIncognito || incognitoManager.isMultiProfileSupported
-        ws.databaseEnabled = !tab.isIncognito || incognitoManager.isMultiProfileSupported
+        ws.domStorageEnabled = true
+        ws.databaseEnabled = true
 
         // Disable local file & content access for web pages (use WebViewAssetLoader for app assets)
         ws.allowFileAccess = false
@@ -456,7 +487,8 @@ class BrowserWebViewPool(
         ws.allowFileAccessFromFileURLs = false
         ws.allowUniversalAccessFromFileURLs = false
 
-        ws.useWideViewPort = effectiveDesktop
+        // Keep wide viewport enabled so responsive mobile <meta name="viewport"> sites & desktop pages scale cleanly
+        ws.useWideViewPort = true
         ws.loadWithOverviewMode = effectiveDesktop
         ws.setSupportZoom(true)
         ws.builtInZoomControls = true
@@ -500,27 +532,32 @@ class BrowserWebViewPool(
         )
         runCatching {
             val cookieManager = CookieManager.getInstance()
-            cookieManager.setAcceptCookie(settings.cookiesEnabled)
+            if (lastAppliedGlobalAcceptCookie != settings.cookiesEnabled) {
+                cookieManager.setAcceptCookie(settings.cookiesEnabled)
+                lastAppliedGlobalAcceptCookie = settings.cookiesEnabled
+            }
             cookieManager.setAcceptThirdPartyCookies(webView, effectiveThirdPartyCookies)
         }
 
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
-            WebSettingsCompat.setSafeBrowsingEnabled(ws, settings.safeBrowsingEnabled)
-        }
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
+                WebSettingsCompat.setSafeBrowsingEnabled(ws, settings.safeBrowsingEnabled)
+            }
 
-        val allowDark = resolveEffectiveWebDarkening(currentHost)
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(ws, allowDark)
-        } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-            WebSettingsCompat.setForceDark(
-                ws,
-                if (allowDark) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF
-            )
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
-                WebSettingsCompat.setForceDarkStrategy(
+            val allowDark = resolveEffectiveWebDarkening(currentHost)
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(ws, allowDark)
+            } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+                WebSettingsCompat.setForceDark(
                     ws,
-                    WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING
+                    if (allowDark) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF
                 )
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+                    WebSettingsCompat.setForceDarkStrategy(
+                        ws,
+                        WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING
+                    )
+                }
             }
         }
     }
@@ -597,6 +634,31 @@ class BrowserWebViewPool(
         if (tab.isIncognito) {
             runCatching { incognitoManager.configureWebViewProfile(webView) }
         }
+
+        val bridgeNonce = java.util.UUID.randomUUID().toString()
+        blobBridgeNonces[tab.id] = bridgeNonce
+        webView.addJavascriptInterface(
+            BlobDownloadBridge(
+                expectedNonce = bridgeNonce,
+                onDecodedDataUrl = { dataUrl, fileName, mimeType ->
+                    webView.post {
+                        val isIncog = tabMeta[tab.id]?.isIncognito ?: tab.isIncognito
+                        val host = pageHosts[tab.id].orEmpty()
+                        callbacks.onDataUrlDownloadRequested(
+                            dataUrl = dataUrl,
+                            fileName = fileName,
+                            mimeType = mimeType,
+                            sourceHost = host,
+                            isIncognito = isIncog
+                        )
+                    }
+                },
+                onError = { msg ->
+                    webView.post { callbacks.onNavigationBlocked(tab.id, msg) }
+                }
+            ),
+            BLOB_BRIDGE_NAME
+        )
 
         applySettings(webView, tab, settings)
 
@@ -794,13 +856,13 @@ class BrowserWebViewPool(
                 clearPendingSecurityHandlers(tab.id)
                 callbacks.onWebViewPermissionContextCleared(tab.id)
                 cosmeticDocStartHandlers.remove(tab.id)?.remove()
+                blobBridgeNonces.remove(tab.id)
                 savedStates.remove(tab.id)
                 currentMainFrameUrls.remove(tab.id)
                 committedVisualTabs.remove(tab.id)
                 lastMainFrameErrorTimestamps.remove(tab.id)
                 liveViews.remove(tab.id)
-                (view.parent as? ViewGroup)?.removeView(view)
-                runCatching { view.destroy() }
+                disposeWebViewSafely(view)
                 callbacks.onRendererTerminated(tab.id, didCrash)
                 return true
             }
@@ -1021,16 +1083,26 @@ class BrowserWebViewPool(
                         if (currentSettings.webViewSoftwareRendering) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
                         null
                     )
+                    if (incognito) {
+                        runCatching { incognitoManager.configureWebViewProfile(this) }
+                    }
+                    this.settings.apply {
+                        javaScriptEnabled = currentSettings.javaScriptEnabled
+                        domStorageEnabled = true
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        allowFileAccessFromFileURLs = false
+                        allowUniversalAccessFromFileURLs = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        userAgentString = view?.settings?.userAgentString ?: cachedMobileUserAgent
+                    }
                 }
                 var helperDisposed = false
                 fun disposeHelperSafely() {
                     if (helperDisposed) return
                     helperDisposed = true
                     helper.post {
-                        runCatching {
-                            helper.stopLoading()
-                            helper.destroy()
-                        }
+                        disposeWebViewSafely(helper)
                     }
                 }
                 helper.postDelayed({ disposeHelperSafely() }, 8000L)
@@ -1101,18 +1173,59 @@ class BrowserWebViewPool(
         }
 
         webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
-            if (!SecurityUtils.isHttpOrHttpsUrl(url)) {
+            val cleanUrl = url.orEmpty().trim()
+            val safeMime = mimetype ?: "application/octet-stream"
+            val isIncognito = tabMeta[tab.id]?.isIncognito ?: tab.isIncognito
+            val sourceHost = SecurityUtils.extractHost(cleanUrl).ifBlank { pageHosts[tab.id].orEmpty() }
+
+            if (cleanUrl.startsWith("data:", ignoreCase = true)) {
+                val guessedDataName = SecurityUtils.sanitizeFileName(
+                    URLUtil.guessFileName("download", contentDisposition, safeMime)
+                )
+                callbacks.onDataUrlDownloadRequested(
+                    dataUrl = cleanUrl,
+                    fileName = guessedDataName,
+                    mimeType = safeMime,
+                    sourceHost = sourceHost,
+                    isIncognito = isIncognito
+                )
+                return@DownloadListener
+            }
+
+            if (cleanUrl.startsWith("blob:https://", ignoreCase = true) ||
+                cleanUrl.startsWith("blob:http://", ignoreCase = true)
+            ) {
+                val bridgeNonce = blobBridgeNonces[tab.id]
+                if (bridgeNonce.isNullOrBlank() || !webView.settings.javaScriptEnabled) {
+                    callbacks.onNavigationBlocked(tab.id, "Enable JavaScript on this site to save blob downloads")
+                    return@DownloadListener
+                }
+                val guessedBlobName = SecurityUtils.sanitizeFileName(
+                    URLUtil.guessFileName(
+                        cleanUrl.removePrefix("blob:"),
+                        contentDisposition,
+                        safeMime
+                    )
+                )
+                triggerBlobDownloadBridge(
+                    webView = webView,
+                    nonce = bridgeNonce,
+                    blobUrl = cleanUrl,
+                    suggestedFileName = guessedBlobName,
+                    suggestedMimeType = safeMime
+                )
+                return@DownloadListener
+            }
+
+            if (!SecurityUtils.isHttpOrHttpsUrl(cleanUrl)) {
                 callbacks.onNavigationBlocked(tab.id, "Blocked download from non-web URL scheme")
                 return@DownloadListener
             }
-            val safeMime = mimetype ?: "application/octet-stream"
             val guessed = SecurityUtils.sanitizeFileName(
-                URLUtil.guessFileName(url, contentDisposition, safeMime)
+                URLUtil.guessFileName(cleanUrl, contentDisposition, safeMime)
             )
-            val isIncognito = tabMeta[tab.id]?.isIncognito ?: tab.isIncognito
-            val sourceHost = SecurityUtils.extractHost(url).ifBlank { pageHosts[tab.id].orEmpty() }
             callbacks.onDownloadRequested(
-                url = url,
+                url = cleanUrl,
                 userAgent = userAgent ?: BrowserConstants.DESKTOP_USER_AGENT,
                 fileName = guessed,
                 mimeType = safeMime,
@@ -1298,38 +1411,44 @@ class BrowserWebViewPool(
         callbacks.onWebViewPermissionContextCleared(candidateKey)
         val oldView = liveViews.remove(candidateKey) ?: return
         cosmeticDocStartHandlers.remove(candidateKey)?.remove()
+        blobBridgeNonces.remove(candidateKey)
         committedVisualTabs.remove(candidateKey)
         val bundle = Bundle()
         runCatching { oldView.saveState(bundle) }
         savedStates[candidateKey] = bundle
-        (oldView.parent as? ViewGroup)?.removeView(oldView)
-        runCatching { oldView.destroy() }
+        disposeWebViewSafely(oldView)
     }
 
-    fun trimMemory() {
-        val activeKeys = liveViews.keys.toList()
-        if (activeKeys.size <= 1) return
-        activeKeys.dropLast(1).forEach { key ->
+    fun trimMemory(keepTabId: String? = activeTabId) {
+        if (liveViews.size <= 1) return
+        val protectedKey = keepTabId?.takeIf { liveViews.containsKey(it) } ?: liveViews.keys.lastOrNull()
+        val toEvict = liveViews.keys.filter { it != protectedKey }
+        toEvict.forEach { key ->
             clearPendingSecurityHandlers(key)
             callbacks.onWebViewPermissionContextCleared(key)
             cosmeticDocStartHandlers.remove(key)?.remove()
+            blobBridgeNonces.remove(key)
             committedVisualTabs.remove(key)
             liveViews.remove(key)?.let { oldView ->
                 val bundle = Bundle()
                 runCatching { oldView.saveState(bundle) }
                 savedStates[key] = bundle
-                (oldView.parent as? ViewGroup)?.removeView(oldView)
-                runCatching { oldView.destroy() }
+                disposeWebViewSafely(oldView)
             }
         }
     }
 
     fun onPause() {
-        liveViews.values.forEach { it.onPause() }
+        liveViews.values.forEach { wv -> runCatching { wv.onPause() } }
     }
 
     fun onResume() {
-        liveViews.values.forEach { it.onResume() }
+        val targetId = activeTabId?.takeIf { liveViews.containsKey(it) } ?: liveViews.keys.lastOrNull()
+        liveViews.forEach { (id, wv) ->
+            runCatching {
+                if (id == targetId) wv.onResume() else wv.onPause()
+            }
+        }
     }
 
     fun destroyTab(tabId: String, wasIncognito: Boolean, remainingIncognitoCount: Int) {
@@ -1346,13 +1465,14 @@ class BrowserWebViewPool(
         committedVisualTabs.remove(tabId)
         currentMainFrameUrls.remove(tabId)
         cosmeticDocStartHandlers.remove(tabId)?.remove()
+        blobBridgeNonces.remove(tabId)
+        if (activeTabId == tabId) activeTabId = null
         adBlockManager.clearTab(tabId)
 
         sessionSslAllowedTabHosts.removeAll { it.startsWith("$tabId::") }
 
         val closedView = liveViews.remove(tabId)
         closedView?.let { wv ->
-            (wv.parent as? ViewGroup)?.removeView(wv)
             runCatching { wv.stopLoading() }
             if (wasIncognito && !incognitoManager.isMultiProfileSupported) {
                 runCatching {
@@ -1361,7 +1481,7 @@ class BrowserWebViewPool(
                     wv.clearHistory()
                 }
             }
-            runCatching { wv.destroy() }
+            disposeWebViewSafely(wv)
         }
         if (wasIncognito) {
             incognitoManager.endIncognitoSessionIfNoTabsLeft(remainingIncognitoCount, closedView)
@@ -1589,15 +1709,109 @@ class BrowserWebViewPool(
         }
     }
 
+    private fun disposeWebViewSafely(webView: WebView) {
+        runCatching { webView.stopLoading() }
+        runCatching { webView.onPause() }
+        runCatching { webView.clearMatches() }
+        runCatching { webView.setFindListener(null) }
+        runCatching { webView.setDownloadListener(null) }
+        runCatching { webView.setOnLongClickListener(null) }
+        runCatching { webView.setOnTouchListener(null) }
+        runCatching { webView.removeJavascriptInterface(BLOB_BRIDGE_NAME) }
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_CLIENT_BASIC_USAGE)) {
+                WebViewCompat.setWebViewRenderProcessClient(webView, null)
+            }
+        }
+        runCatching { webView.webChromeClient = null }
+        runCatching { webView.webViewClient = WebViewClient() }
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        runCatching { webView.destroy() }
+    }
+
+    private fun triggerBlobDownloadBridge(
+        webView: WebView,
+        nonce: String,
+        blobUrl: String,
+        suggestedFileName: String,
+        suggestedMimeType: String
+    ) {
+        val qNonce = JSONObject.quote(nonce)
+        val qUrl = JSONObject.quote(blobUrl)
+        val qName = JSONObject.quote(suggestedFileName)
+        val qMime = JSONObject.quote(suggestedMimeType)
+        val maxBytes = SecurityUtils.MAX_IN_MEMORY_DOWNLOAD_BYTES
+        val js = """
+            (function() {
+              try {
+                var bridge = window.$BLOB_BRIDGE_NAME;
+                if (!bridge) return;
+                fetch($qUrl).then(function(resp) {
+                  return resp.blob();
+                }).then(function(blob) {
+                  if (!blob || blob.size <= 0) {
+                    bridge.onBlobError($qNonce, 'Downloaded file is empty');
+                    return;
+                  }
+                  if (blob.size > $maxBytes) {
+                    bridge.onBlobError($qNonce, 'Blob download exceeds 25 MB limit');
+                    return;
+                  }
+                  var reader = new FileReader();
+                  reader.onloadend = function() {
+                    if (typeof reader.result === 'string') {
+                      bridge.onBlobData($qNonce, reader.result, $qName, blob.type || $qMime);
+                    } else {
+                      bridge.onBlobError($qNonce, 'Failed to read blob download');
+                    }
+                  };
+                  reader.readAsDataURL(blob);
+                }).catch(function() {
+                  if (window.$BLOB_BRIDGE_NAME) {
+                    window.$BLOB_BRIDGE_NAME.onBlobError($qNonce, 'Blob download expired or unavailable');
+                  }
+                });
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js, null)
+    }
+
+    private class BlobDownloadBridge(
+        private val expectedNonce: String,
+        private val onDecodedDataUrl: (dataUrl: String, fileName: String, mimeType: String) -> Unit,
+        private val onError: (String) -> Unit
+    ) {
+        @JavascriptInterface
+        fun onBlobData(nonce: String?, dataUrl: String?, fileName: String?, mimeType: String?) {
+            if (nonce != expectedNonce || dataUrl.isNullOrBlank()) return
+            if (!dataUrl.startsWith("data:", ignoreCase = true)) return
+            if (dataUrl.length > SecurityUtils.MAX_IN_MEMORY_DOWNLOAD_BYTES * 2) {
+                onError("Download exceeds 25 MB limit")
+                return
+            }
+            onDecodedDataUrl(
+                dataUrl,
+                SecurityUtils.sanitizeFileName(fileName),
+                mimeType.orEmpty().ifBlank { "application/octet-stream" }
+            )
+        }
+
+        @JavascriptInterface
+        fun onBlobError(nonce: String?, message: String?) {
+            if (nonce != expectedNonce) return
+            onError(message?.take(100)?.ifBlank { null } ?: "Unable to save blob download")
+        }
+    }
+
     fun destroyAll() {
         pendingSslHandlers.keys.toList().forEach { cancelPendingSslError(it) }
         pendingSafeBrowsingCallbacks.keys.toList().forEach { resolveSafeBrowsingHit(it, proceed = false) }
         cosmeticDocStartHandlers.values.forEach { it.remove() }
         cosmeticDocStartHandlers.clear()
+        blobBridgeNonces.clear()
         liveViews.values.forEach { wv ->
-            (wv.parent as? ViewGroup)?.removeView(wv)
-            runCatching { wv.stopLoading() }
-            runCatching { wv.destroy() }
+            disposeWebViewSafely(wv)
         }
         liveViews.clear()
         savedStates.clear()
@@ -1612,6 +1826,21 @@ class BrowserWebViewPool(
         pendingInitialHttpUrls.clear()
         sessionAllowedHttpHosts.clear()
         sessionSslAllowedTabHosts.clear()
+        activeTabId = null
         runCatching { ioExecutor.shutdown() }
+    }
+
+    companion object {
+        private const val BLOB_BRIDGE_NAME = "_AkashBlobBridge"
+
+        fun computeRecommendedPoolLimit(context: Context): Int {
+            return runCatching {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return 4
+                val info = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(info)
+                val totalGb = info.totalMem / (1024L * 1024L * 1024L)
+                if (am.isLowRamDevice || totalGb <= 4L || am.memoryClass <= 192) 3 else 4
+            }.getOrDefault(4)
+        }
     }
 }

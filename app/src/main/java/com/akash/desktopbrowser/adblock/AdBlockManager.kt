@@ -43,6 +43,7 @@ class AdBlockManager(private val context: Context) {
 
     private val compiledIndex = AtomicReference(buildDefaultSeedIndex())
     private val allowlistedHosts = ConcurrentHashMap.newKeySet<String>()
+    private val statsLock = Any()
 
     private val _tabStats = MutableStateFlow<Map<String, TabAdBlockStats>>(emptyMap())
     val tabStats: StateFlow<Map<String, TabAdBlockStats>> = _tabStats.asStateFlow()
@@ -132,7 +133,7 @@ class AdBlockManager(private val context: Context) {
 
         // Record per-tab stats strictly in memory (Incognito also uses ad blocker, never writes stats to disk)
         recordBlockedHit(tabId, reqHost, isIncognito)
-        return emptyBlockedResponse()
+        return emptyBlockedResponse(resourceType)
     }
 
     fun buildCosmeticCss(pageHost: String, adBlockGloballyEnabled: Boolean): String {
@@ -166,11 +167,15 @@ class AdBlockManager(private val context: Context) {
     }
 
     fun resetTabStats(tabId: String) {
-        _tabStats.value = _tabStats.value + (tabId to TabAdBlockStats())
+        synchronized(statsLock) {
+            _tabStats.value = _tabStats.value + (tabId to TabAdBlockStats())
+        }
     }
 
     fun clearTab(tabId: String) {
-        _tabStats.value = _tabStats.value - tabId
+        synchronized(statsLock) {
+            _tabStats.value = _tabStats.value - tabId
+        }
     }
 
     suspend fun refreshAllFilterLists(): Result<Int> = withContext(Dispatchers.IO) {
@@ -314,16 +319,18 @@ class AdBlockManager(private val context: Context) {
     }
 
     private fun recordBlockedHit(tabId: String, host: String, @Suppress("UNUSED_PARAMETER") isIncognito: Boolean) {
-        val currentMap = _tabStats.value
-        val existing = currentMap[tabId] ?: TabAdBlockStats()
-        val updatedDomains = existing.blockedDomains.toMutableMap()
-        updatedDomains[host] = (updatedDomains[host] ?: 0) + 1
-        _tabStats.value = currentMap + (
-            tabId to existing.copy(
-                blockedCount = existing.blockedCount + 1,
-                blockedDomains = updatedDomains
+        synchronized(statsLock) {
+            val currentMap = _tabStats.value
+            val existing = currentMap[tabId] ?: TabAdBlockStats()
+            val updatedDomains = existing.blockedDomains.toMutableMap()
+            updatedDomains[host] = (updatedDomains[host] ?: 0) + 1
+            _tabStats.value = currentMap + (
+                tabId to existing.copy(
+                    blockedCount = existing.blockedCount + 1,
+                    blockedDomains = updatedDomains
+                )
             )
-        )
+        }
     }
 
     private fun inferResourceType(url: String, request: WebResourceRequest): RequestResourceType {
@@ -345,15 +352,23 @@ class AdBlockManager(private val context: Context) {
     private fun buildDefaultSeedIndex(): CompiledAdBlockIndex =
         ruleEngine.compileLines(BUILTIN_SEED_RULES.asSequence())
 
-    private fun emptyBlockedResponse(): WebResourceResponse =
-        WebResourceResponse(
-            "text/plain",
+    private fun emptyBlockedResponse(resourceType: RequestResourceType = RequestResourceType.OTHER): WebResourceResponse {
+        val mime = when (resourceType) {
+            RequestResourceType.SCRIPT -> "application/javascript"
+            RequestResourceType.STYLESHEET -> "text/css"
+            RequestResourceType.XHR -> "application/json"
+            RequestResourceType.SUBDOCUMENT, RequestResourceType.DOCUMENT -> "text/html"
+            else -> "text/plain"
+        }
+        return WebResourceResponse(
+            mime,
             "utf-8",
             204,
             "No Content",
             mapOf("Access-Control-Allow-Origin" to "*"),
             ByteArrayInputStream(ByteArray(0))
         )
+    }
 
     companion object {
         val DEFAULT_FILTER_LISTS = listOf(

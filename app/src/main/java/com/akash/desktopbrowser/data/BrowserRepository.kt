@@ -27,6 +27,7 @@ import com.akash.desktopbrowser.security.SecurityUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -155,7 +156,7 @@ class BrowserRepository(context: Context) {
             }
         }
         hosts.sorted()
-    }
+    }.flowOn(Dispatchers.Default)
 
     suspend fun seedDefaultsIfNeeded() = withContext(Dispatchers.IO) {
         if (dao.folderCount() == 0) {
@@ -412,22 +413,18 @@ class BrowserRepository(context: Context) {
 
     suspend fun saveTabSession(tabs: List<BrowserTab>, activeTabId: String) = withContext(Dispatchers.IO) {
         val standardTabs = tabs.filter { !it.isIncognito }
-        dao.clearSavedTabs()
-        if (standardTabs.isNotEmpty()) {
-            dao.insertSavedTabs(
-                standardTabs.mapIndexed { index, tab ->
-                    TabSessionEntity(
-                        id = tab.id,
-                        url = tab.url,
-                        title = tab.title,
-                        isDesktopMode = tab.isDesktopMode,
-                        zoomPercent = tab.zoomPercent,
-                        sortOrder = index,
-                        isActive = tab.id == activeTabId
-                    )
-                }
+        val entities = standardTabs.mapIndexed { index, tab ->
+            TabSessionEntity(
+                id = tab.id,
+                url = tab.url,
+                title = tab.title,
+                isDesktopMode = tab.isDesktopMode,
+                zoomPercent = tab.zoomPercent,
+                sortOrder = index,
+                isActive = tab.id == activeTabId
             )
         }
+        dao.replaceSavedTabs(entities)
     }
 
     private suspend fun updateSiteControl(host: String, transform: (SiteControlEntity?) -> SiteControlEntity) =
@@ -682,8 +679,9 @@ class BrowserRepository(context: Context) {
             }.getOrNull()
         }
         if (!imageUrl.startsWith("https://") && !imageUrl.startsWith("http://")) return@withContext null
+        var conn: HttpURLConnection? = null
         try {
-            val conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+            conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000
                 readTimeout = 5000
                 instanceFollowRedirects = true
@@ -700,6 +698,8 @@ class BrowserRepository(context: Context) {
             }
         } catch (_: Exception) {
             null
+        } finally {
+            runCatching { conn?.disconnect() }
         }
     }
 

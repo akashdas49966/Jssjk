@@ -7,6 +7,8 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
@@ -69,6 +71,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -253,30 +256,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             settled.set(true)
         }
 
+        private inline fun runOnMain(crossinline action: () -> Unit) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                action()
+            } else {
+                Handler(Looper.getMainLooper()).post { action() }
+            }
+        }
+
         fun grant(approvedPerms: List<String>, retainGeo: Boolean = false) {
             if (!settled.compareAndSet(false, true)) return
-            if (isGeolocation) {
-                runCatching { geoCallback?.invoke(origin.orEmpty(), true, retainGeo) }
-            } else {
-                val req = webRequest ?: return
-                val allowedResources = SitePermissionLifecycleHelper.filterSupportedWebResources(
-                    req.resources,
-                    approvedPerms
-                )
-                if (allowedResources.isNotEmpty()) {
-                    runCatching { req.grant(allowedResources.toTypedArray()) }
+            runOnMain {
+                if (isGeolocation) {
+                    runCatching { geoCallback?.invoke(origin.orEmpty(), true, retainGeo) }
                 } else {
-                    runCatching { req.deny() }
+                    val req = webRequest ?: return@runOnMain
+                    val allowedResources = SitePermissionLifecycleHelper.filterSupportedWebResources(
+                        req.resources,
+                        approvedPerms
+                    )
+                    if (allowedResources.isNotEmpty()) {
+                        runCatching { req.grant(allowedResources.toTypedArray()) }
+                    } else {
+                        runCatching { req.deny() }
+                    }
                 }
             }
         }
 
         fun deny(retainGeo: Boolean = false) {
             if (!settled.compareAndSet(false, true)) return
-            if (isGeolocation) {
-                runCatching { geoCallback?.invoke(origin.orEmpty(), false, retainGeo) }
-            } else {
-                runCatching { webRequest?.deny() }
+            runOnMain {
+                if (isGeolocation) {
+                    runCatching { geoCallback?.invoke(origin.orEmpty(), false, retainGeo) }
+                } else {
+                    runCatching { webRequest?.deny() }
+                }
             }
         }
     }
@@ -441,7 +456,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         override fun onFaviconReceived(tabId: String, favicon: Bitmap) {
-            _favicons.value = _favicons.value + (tabId to favicon)
+            val bounded = if (favicon.width > 64 || favicon.height > 64) {
+                val ratio = 64f / maxOf(favicon.width, favicon.height).toFloat()
+                val w = (favicon.width * ratio).toInt().coerceAtLeast(1)
+                val h = (favicon.height * ratio).toInt().coerceAtLeast(1)
+                runCatching { Bitmap.createScaledBitmap(favicon, w, h, true) }.getOrDefault(favicon)
+            } else {
+                favicon
+            }
+            _favicons.value = _favicons.value + (tabId to bounded)
         }
 
         override fun onNavStateChanged(tabId: String, canGoBack: Boolean, canGoForward: Boolean) {
@@ -773,6 +796,52 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
+        override fun onDataUrlDownloadRequested(
+            dataUrl: String,
+            fileName: String,
+            mimeType: String,
+            sourceHost: String,
+            isIncognito: Boolean
+        ) {
+            val safeName = SecurityUtils.sanitizeFileName(fileName)
+            val resolvedHost = sourceHost.lowercase()
+            val curSettings = settings.value
+            val siteAutoOverride = siteControls.value
+                .firstOrNull { it.host.equals(resolvedHost, ignoreCase = true) }
+                ?.autoDownloadsOverride
+            val effectiveAutoPolicy = when (siteAutoOverride) {
+                "ALLOW" -> SitePermissionPolicy.ALLOW
+                "BLOCK" -> SitePermissionPolicy.BLOCK
+                "ASK" -> SitePermissionPolicy.ASK
+                else -> curSettings.automaticDownloadsPolicy
+            }
+            if (effectiveAutoPolicy == SitePermissionPolicy.BLOCK) {
+                _toastMessage.value = "Downloads blocked for ${resolvedHost.ifBlank { "this site" }}"
+                return
+            }
+            val now = System.currentTimeMillis()
+            val lastHostDownload = recentDownloadHostTimestamps[resolvedHost] ?: 0L
+            recentDownloadHostTimestamps[resolvedHost] = now
+            val isRapidRepeat = effectiveAutoPolicy == SitePermissionPolicy.ASK && (now - lastHostDownload) < 10_000L
+
+            val isRisky = SecurityUtils.isRiskyDownloadFile(safeName, mimeType) ||
+                curSettings.askBeforeDownloading ||
+                isRapidRepeat
+            if (isRisky) {
+                _pendingRiskyDownload.value = RiskyDownloadPrompt(
+                    url = dataUrl,
+                    userAgent = BrowserConstants.DESKTOP_USER_AGENT,
+                    fileName = safeName,
+                    mimeType = mimeType,
+                    contentLength = -1L,
+                    sourceHost = resolvedHost,
+                    isIncognito = isIncognito
+                )
+            } else {
+                startDataUrlDownload(dataUrl, safeName, mimeType, resolvedHost)
+            }
+        }
+
         override fun onOpenNewTab(url: String, isIncognito: Boolean) {
             openNewTab(url = url, isIncognito = isIncognito)
         }
@@ -852,18 +921,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch {
             _savedWebPages.value = repository.listSavedWebPages()
+            downloadManager.recoverOrphanedDownloads()
         }
 
         viewModelScope.launch {
-            combine(settings, siteControls, sitePermissions, activeTab, userscripts) { current, controls, perms, tab, scripts ->
-                listOf(current, controls, perms, tab, scripts)
+            val activeTabIncognito = activeTab
+                .map { it?.isIncognito == true }
+                .distinctUntilChanged()
+            combine(settings, siteControls, sitePermissions, activeTabIncognito, userscripts) { current, controls, perms, isIncognito, scripts ->
+                listOf(current, controls, perms, isIncognito, scripts)
             }.collect { values ->
                 val current = values[0] as BrowserSettings
                 @Suppress("UNCHECKED_CAST")
                 val controls = values[1] as List<SiteControlEntity>
                 @Suppress("UNCHECKED_CAST")
                 val perms = values[2] as List<SitePermissionEntity>
-                val tab = values[3] as BrowserTab?
+                val isIncognito = values[3] as Boolean
                 @Suppress("UNCHECKED_CAST")
                 val scripts = values[4] as List<UserscriptItem>
 
@@ -873,7 +946,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val isAppDark = WindowControlsStateHelper.isEffectiveDarkTheme(
                     settings = current,
                     isSystemDark = isSystemDark,
-                    isIncognito = tab?.isIncognito == true
+                    isIncognito = isIncognito
                 )
                 val darkMap = controls.associate { it.host.lowercase() to it.darkModeOverride }
                 val insecureMap = controls.associate { it.host.lowercase() to it.allowInsecureContent }
@@ -940,6 +1013,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectTab(tabId: String) {
         tabManager.selectTab(tabId)
+        webViewPool.setActiveTab(tabManager.activeTabId.value)
         _showSuggestions.value = false
         syncAddressToActiveTab()
         val selected = tabs.value.firstOrNull { it.id == tabId }
@@ -969,6 +1043,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (url != BrowserConstants.HOME_URL && url.isNotBlank()) {
             webViewPool.registerPendingNavigationUrl(tab.id, url)
         }
+        webViewPool.setActiveTab(tab.id)
         syncAddressToActiveTab()
         viewModelScope.launch { persistSession() }
     }
@@ -1025,6 +1100,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             webViewPool.destroyTab(closing.id, closing.isIncognito, remainingIncognito)
             _favicons.value = _favicons.value - closing.id
         }
+        webViewPool.setActiveTab(tabManager.activeTabId.value)
         syncAddressToActiveTab()
         viewModelScope.launch { persistSession() }
     }
@@ -1085,6 +1161,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _toastMessage.value = "Tab limit reached (${currentSettings.maxTabCount} tabs)."
             return
         }
+        webViewPool.setActiveTab(reopened.id)
         syncAddressToActiveTab()
         viewModelScope.launch { persistSession() }
     }
@@ -1454,16 +1531,57 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun startDataUrlDownload(
+        dataUrl: String,
+        fileName: String,
+        mimeType: String,
+        sourceHost: String
+    ) {
+        val curSettings = settings.value
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            curSettings.downloadNotificationsEnabled &&
+            !requestedNotificationPermissionOnce
+        ) {
+            requestedNotificationPermissionOnce = true
+            onRequestAndroidPermissions?.invoke(listOf(Manifest.permission.POST_NOTIFICATIONS)) { }
+        }
+        viewModelScope.launch {
+            val res = downloadManager.enqueueDataUrlDownload(
+                dataUrl = dataUrl,
+                fileName = fileName,
+                mimeType = mimeType,
+                sourceHost = sourceHost,
+                wifiOnly = curSettings.downloadOverWifiOnly,
+                notificationsEnabled = curSettings.downloadNotificationsEnabled
+            )
+            res.onSuccess {
+                _toastMessage.value = "Saved ${it.fileName}"
+                _activeModal.value = BrowserModal.DOWNLOADS
+            }.onFailure { err ->
+                _toastMessage.value = "Download failed: ${err.message ?: "Unknown error"}"
+            }
+        }
+    }
+
     fun confirmRiskyDownload() {
         val pending = _pendingRiskyDownload.value ?: return
         _pendingRiskyDownload.value = null
-        startEnqueuedDownload(
-            url = pending.url,
-            fileName = pending.fileName,
-            userAgent = pending.userAgent,
-            mimeType = pending.mimeType,
-            isIncognito = pending.isIncognito
-        )
+        if (pending.url.startsWith("data:", ignoreCase = true)) {
+            startDataUrlDownload(
+                dataUrl = pending.url,
+                fileName = pending.fileName,
+                mimeType = pending.mimeType,
+                sourceHost = pending.sourceHost
+            )
+        } else {
+            startEnqueuedDownload(
+                url = pending.url,
+                fileName = pending.fileName,
+                userAgent = pending.userAgent,
+                mimeType = pending.mimeType,
+                isIncognito = pending.isIncognito
+            )
+        }
     }
 
     fun dismissRiskyDownload() {
@@ -2440,7 +2558,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onTrimMemory() {
-        webViewPool.trimMemory()
+        webViewPool.trimMemory(activeTabId.value)
     }
 
     fun warmUpWebView() {
@@ -2463,13 +2581,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
+        webViewPool.registerPendingNavigationUrl(tabId, target.url)
         tabManager.updateTab(tabId) {
             RendererRecoveryStateHelper.clearForManualReload(it)
         }
         startLoadTimeout(tabId, target.url)
-        webViewPool.findWebView(tabId)?.let { wv ->
-            webViewPool.loadTabUrl(wv, tabId, target.url)
-        }
     }
 
     fun enableCompatibilityRenderingAndReload(tabId: String?) {

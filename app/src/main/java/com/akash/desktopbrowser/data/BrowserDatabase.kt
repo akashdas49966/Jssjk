@@ -10,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
@@ -220,6 +221,14 @@ interface BrowserDao {
 
     @Query("DELETE FROM tab_sessions")
     suspend fun clearSavedTabs()
+
+    @Transaction
+    suspend fun replaceSavedTabs(tabs: List<TabSessionEntity>) {
+        clearSavedTabs()
+        if (tabs.isNotEmpty()) {
+            insertSavedTabs(tabs)
+        }
+    }
 
     // --- Per-site Controls ---
     @Query("SELECT * FROM site_controls")
