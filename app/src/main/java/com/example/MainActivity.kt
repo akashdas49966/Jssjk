@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
+import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -20,9 +21,11 @@ import android.os.Build
 import android.os.Bundle
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.util.Rational
 import android.view.ActionMode
+import androidx.core.app.ActivityCompat
 import android.view.View
 import android.view.WindowManager
 import android.webkit.ValueCallback
@@ -48,9 +51,11 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.akash.desktopbrowser.manager.BrowserDownloadManager
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.security.SecurityUtils
 import com.akash.desktopbrowser.ui.screens.BrowserScreen
+import com.akash.desktopbrowser.viewmodel.BrowserModal
 import com.akash.desktopbrowser.viewmodel.BrowserViewModel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -113,9 +118,38 @@ class MainActivity : FragmentActivity() {
     private val runtimePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
+        val deniedPermLabels = mutableListOf<String>()
+        val permanentlyDenied = viewModel.permanentlyDeniedPermissions.value.toMutableSet()
+        grants.forEach { (perm, granted) ->
+            if (granted) {
+                permanentlyDenied.remove(perm)
+            } else if (!ActivityCompat.shouldShowRequestPermissionRationale(this, perm)) {
+                permanentlyDenied.add(perm)
+                if (perm != android.Manifest.permission.POST_NOTIFICATIONS) {
+                    deniedPermLabels.add(
+                        when (perm) {
+                            android.Manifest.permission.CAMERA -> "Camera"
+                            android.Manifest.permission.RECORD_AUDIO -> "Microphone"
+                            android.Manifest.permission.ACCESS_FINE_LOCATION -> "Location"
+                            else -> perm.substringAfterLast('.')
+                        }
+                    )
+                }
+            }
+        }
+        viewModel.updatePermanentlyDeniedPermissions(permanentlyDenied)
+        if (deniedPermLabels.isNotEmpty()) {
+            viewModel.promptPermanentPermissionSettings(deniedPermLabels.distinct().joinToString(" & "))
+        }
         val allGranted = grants.values.isNotEmpty() && grants.values.all { it }
         pendingRuntimePermissionResult?.invoke(allGranted)
         pendingRuntimePermissionResult = null
+    }
+
+    private val roleRequestLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.updateDefaultBrowserStatus(checkIsDefaultBrowser())
     }
 
     private val pickWallpaperLauncher = registerForActivityResult(
@@ -202,8 +236,16 @@ class MainActivity : FragmentActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(viewModel.settings, viewModel.hasIncognitoTabs) { settings, hasIncognito ->
-                    settings.appLockEnabled || hasIncognito
+                combine(
+                    viewModel.isAppLocked,
+                    viewModel.requiresIncognitoUnlock,
+                    viewModel.activeTab
+                ) { appLocked, incogLocked, activeTab ->
+                    BrowserViewModel.shouldUseSecureWindow(
+                        isAppLocked = appLocked,
+                        requiresIncognitoUnlock = incogLocked,
+                        activeTabIsIncognito = activeTab?.isIncognito == true
+                    )
                 }.collect { shouldSecure ->
                     updateSecureWindowFlag(shouldSecure)
                 }
@@ -293,7 +335,13 @@ class MainActivity : FragmentActivity() {
                 },
                 onImportUserscript = {
                     importUserscriptLauncher.launch(arrayOf("application/javascript", "text/javascript", "text/plain"))
-                }
+                },
+                onCaptureVisibleScreenshot = { viewModel.captureVisibleScreenshot(this@MainActivity) },
+                onCaptureFullPageScreenshot = { viewModel.captureFullPageScreenshot(this@MainActivity) },
+                onOpenAppSystemSettings = { openAppSystemSettings() },
+                onOpenAppNotificationSettings = { openAppNotificationSettings() },
+                onRequestDefaultBrowser = { requestDefaultBrowserRole() },
+                onOpenAutofillSettings = { openAutofillSettings() }
             )
         }
 
@@ -354,6 +402,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.updateDefaultBrowserStatus(checkIsDefaultBrowser())
         viewModel.onActivityResumed()
     }
 
@@ -514,6 +563,9 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleExternalIntent(incoming: Intent?) {
+        if (incoming?.getBooleanExtra(BrowserDownloadManager.EXTRA_OPEN_DOWNLOADS, false) == true) {
+            viewModel.openModal(BrowserModal.DOWNLOADS)
+        }
         val uri = incoming?.data ?: return
         val dataUrl = uri.toString()
         val scheme = uri.scheme?.lowercase().orEmpty()
@@ -526,6 +578,78 @@ class MainActivity : FragmentActivity() {
         if (scheme == "http" || scheme == "https") {
             viewModel.openNewTab(url = dataUrl, isIncognito = false)
         }
+    }
+
+    private fun checkIsDefaultBrowser(): Boolean {
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        val resolved = packageManager.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
+        return resolved?.activityInfo?.packageName == packageName
+    }
+
+    private fun requestDefaultBrowserRole() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_BROWSER)) {
+                if (!roleManager.isRoleHeld(RoleManager.ROLE_BROWSER)) {
+                    roleRequestLauncher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
+                    return
+                }
+            }
+        }
+        runCatching {
+            startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        }.onFailure {
+            openAppSystemSettings()
+        }
+    }
+
+    private fun openAutofillSettings() {
+        val launched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!launched) {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+            }.onFailure {
+                viewModel.showToastMessage("Open Android System Settings > Passwords & Autofill")
+            }
+        }
+    }
+
+    private fun openAppSystemSettings() {
+        runCatching {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", packageName, null)
+            }
+            startActivity(intent)
+        }.onFailure {
+            viewModel.showToastMessage("Unable to open App Settings")
+        }
+    }
+
+    private fun openAppNotificationSettings() {
+        val launched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+                startActivity(intent)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!launched) openAppSystemSettings()
     }
 
     private fun launchVoiceSearch() {

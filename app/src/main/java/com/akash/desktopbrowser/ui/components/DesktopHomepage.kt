@@ -65,6 +65,8 @@ import com.akash.desktopbrowser.model.ShortcutItem
 import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
 
+import com.akash.desktopbrowser.model.WallpaperScale
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopHomepage(
@@ -80,6 +82,7 @@ fun DesktopHomepage(
     onAddShortcut: () -> Unit,
     onDeleteShortcut: (String) -> Unit,
     onOpenCustomize: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
     onOpenGoogleApps: () -> Unit,
     onOpenIncognitoInfo: () -> Unit,
     modifier: Modifier = Modifier
@@ -88,7 +91,11 @@ fun DesktopHomepage(
     var searchQuery by remember { mutableStateOf("") }
     val scroll = rememberScrollState()
 
-    val isDarkCanvas = isIncognito || settings.homepageBackground.isDark || palette.isDark
+    val hasCustomWallpaper = !isIncognito &&
+        settings.homepageBackground == HomepageBackground.CUSTOM_IMAGE &&
+        customBackgroundBitmap != null
+
+    val isDarkCanvas = isIncognito || settings.homepageBackground.isDark || palette.isDark || hasCustomWallpaper
     val bgColor = when {
         palette.isAmoledBlack -> Color(0xFF000000)
         isIncognito -> Color(0xFF202124)
@@ -97,11 +104,18 @@ fun DesktopHomepage(
         else -> palette.activeTabBackground
     }
     val textColor = if (isDarkCanvas) Color(0xFFE8EAED) else Color(0xFF202124)
-    val subTextColor = if (isDarkCanvas) Color(0xFF9AA0A6) else Color(0xFF5F6368)
+    val subTextColor = if (isDarkCanvas) Color(0xFFD2D5DB) else Color(0xFF5F6368)
     val cardBg = when {
         palette.isAmoledBlack -> Color(0xFF0B0B0D)
+        hasCustomWallpaper -> Color(0xFF1E1F22).copy(alpha = 0.86f)
         isDarkCanvas -> Color(0xFF292A2D).copy(alpha = 0.92f)
         else -> Color(0xFFF8F9FA).copy(alpha = 0.96f)
+    }
+
+    val wallpaperScale = when (settings.wallpaperScale) {
+        WallpaperScale.COVER -> ContentScale.Crop
+        WallpaperScale.CONTAIN -> ContentScale.Fit
+        WallpaperScale.CENTER -> ContentScale.None
     }
 
     Box(
@@ -109,20 +123,18 @@ fun DesktopHomepage(
             .fillMaxSize()
             .background(bgColor)
     ) {
-        if (!isIncognito &&
-            settings.homepageBackground == HomepageBackground.CUSTOM_IMAGE &&
-            customBackgroundBitmap != null
-        ) {
+        if (hasCustomWallpaper) {
             Image(
-                bitmap = customBackgroundBitmap,
+                bitmap = customBackgroundBitmap!!,
                 contentDescription = "Custom homepage background",
-                contentScale = ContentScale.Crop,
+                contentScale = wallpaperScale,
+                alignment = Alignment.Center,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.25f))
+                    .background(Color.Black.copy(alpha = 0.34f))
             )
         }
 
@@ -545,30 +557,60 @@ fun DesktopHomepage(
         }
 
         if (!isIncognito) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = cardBg,
-                shadowElevation = 3.dp,
-                border = BorderStroke(1.dp, palette.dividerColor),
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(16.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .clickable(onClick = onOpenCustomize)
-                    .testTag("home_customize_button")
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = cardBg,
+                    shadowElevation = 3.dp,
+                    border = BorderStroke(1.dp, palette.dividerColor),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onOpenDownloads)
+                        .testTag("home_downloads_button")
                 ) {
-                    Icon(
-                        imageVector = AppIcons.Palette(),
-                        contentDescription = "Customize homepage",
-                        tint = palette.accentBlue,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Customize", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Download(),
+                            contentDescription = "Downloads",
+                            tint = palette.accentBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Downloads", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = cardBg,
+                    shadowElevation = 3.dp,
+                    border = BorderStroke(1.dp, palette.dividerColor),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onOpenCustomize)
+                        .testTag("home_customize_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Palette(),
+                            contentDescription = "Customize homepage",
+                            tint = palette.accentBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Customize", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         }

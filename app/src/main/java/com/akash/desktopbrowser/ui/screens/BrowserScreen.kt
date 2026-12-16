@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -104,7 +105,7 @@ import com.akash.desktopbrowser.ui.components.CompactBottomNavBar
 import com.akash.desktopbrowser.ui.components.CustomizeHomepageDialog
 import com.akash.desktopbrowser.ui.components.DesktopBookmarkBar
 import com.akash.desktopbrowser.ui.components.DesktopHomepage
-import com.akash.desktopbrowser.ui.components.DownloadsManagerDialog
+import com.akash.desktopbrowser.ui.components.DownloadsBottomSheet
 import com.akash.desktopbrowser.ui.components.EditBookmarkDialog
 import com.akash.desktopbrowser.ui.components.ExternalSchemeConfirmDialog
 import com.akash.desktopbrowser.ui.components.FindInPageBar
@@ -117,10 +118,11 @@ import com.akash.desktopbrowser.ui.components.ReadLaterDialog
 import com.akash.desktopbrowser.ui.components.RiskyDownloadConfirmDialog
 import com.akash.desktopbrowser.ui.components.SafeBrowsingWarningPage
 import com.akash.desktopbrowser.ui.components.SavedPagesDialog
+import com.akash.desktopbrowser.ui.components.ScreenshotStudioBottomSheet
 import com.akash.desktopbrowser.ui.components.SecurityStatusDialog
 import com.akash.desktopbrowser.ui.components.SiteControlsBottomSheet
 import com.akash.desktopbrowser.ui.components.SitePermissionPromptDialog
-import com.akash.desktopbrowser.ui.components.SitePermissionsDialog
+import com.akash.desktopbrowser.ui.components.SiteSettingsScreen
 import com.akash.desktopbrowser.ui.components.SslErrorWarningPage
 import com.akash.desktopbrowser.ui.components.TabSearchDialog
 import com.akash.desktopbrowser.ui.components.TranslatePageDialog
@@ -155,7 +157,13 @@ fun BrowserScreen(
     onExportBookmarks: () -> Unit = {},
     onBackupSettings: () -> Unit = {},
     onRestoreSettings: () -> Unit = {},
-    onImportUserscript: () -> Unit = {}
+    onImportUserscript: () -> Unit = {},
+    onCaptureVisibleScreenshot: () -> Unit = {},
+    onCaptureFullPageScreenshot: () -> Unit = {},
+    onOpenAppSystemSettings: () -> Unit = {},
+    onOpenAppNotificationSettings: () -> Unit = {},
+    onRequestDefaultBrowser: () -> Unit = {},
+    onOpenAutofillSettings: () -> Unit = {}
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
@@ -184,6 +192,7 @@ fun BrowserScreen(
     val adBlockTabStats by viewModel.adBlockTabStats.collectAsStateWithLifecycle()
     val siteControls by viewModel.siteControls.collectAsStateWithLifecycle()
     val sitePermissions by viewModel.sitePermissions.collectAsStateWithLifecycle()
+    val knownSiteHosts by viewModel.knownSiteHosts.collectAsStateWithLifecycle()
     val filterLists by viewModel.filterLists.collectAsStateWithLifecycle()
     val isUpdatingFilters by viewModel.isUpdatingFilters.collectAsStateWithLifecycle()
     val loadedFilterRuleCount by viewModel.loadedFilterRuleCount.collectAsStateWithLifecycle()
@@ -192,6 +201,13 @@ fun BrowserScreen(
     val webPageInfo by viewModel.webPageInfo.collectAsStateWithLifecycle()
     val linkLongPressTarget by viewModel.linkLongPressTarget.collectAsStateWithLifecycle()
     val translatedTabOriginalUrls by viewModel.translatedTabOriginalUrls.collectAsStateWithLifecycle()
+    val screenshots by viewModel.screenshots.collectAsStateWithLifecycle()
+    val latestScreenshot by viewModel.latestScreenshot.collectAsStateWithLifecycle()
+    val isCapturingScreenshot by viewModel.isCapturingScreenshot.collectAsStateWithLifecycle()
+    val storageUsage by viewModel.storageUsage.collectAsStateWithLifecycle()
+    val isDefaultBrowser by viewModel.isDefaultBrowser.collectAsStateWithLifecycle()
+    val permanentlyDeniedPermissions by viewModel.permanentlyDeniedPermissions.collectAsStateWithLifecycle()
+    val pendingPermanentDeniedPrompt by viewModel.pendingPermanentDeniedPrompt.collectAsStateWithLifecycle()
 
     val pendingExternalScheme by viewModel.pendingExternalSchemePrompt.collectAsStateWithLifecycle()
     val pendingSitePermission by viewModel.pendingSitePermissionPrompt.collectAsStateWithLifecycle()
@@ -277,6 +293,9 @@ fun BrowserScreen(
     val siteDesktopOverride = currentSiteControl?.desktopModeOverride ?: "AUTO"
     val siteJsOverride = currentSiteControl?.javaScriptOverride ?: "AUTO"
     val siteImagesOverride = currentSiteControl?.loadImagesOverride ?: "AUTO"
+    val sitePopupsOverride = currentSiteControl?.popupsOverride ?: "AUTO"
+    val siteSoundOverride = currentSiteControl?.soundOverride ?: "AUTO"
+    val siteAutoDownloadsOverride = currentSiteControl?.autoDownloadsOverride ?: "AUTO"
     val effectiveAdBlockOnSite = settings.adBlockEnabled && siteAdBlockEnabled
     val currentTabStats = activeTab?.id?.let { adBlockTabStats[it] } ?: TabAdBlockStats()
 
@@ -420,6 +439,10 @@ fun BrowserScreen(
                         onToggleLoadImages = viewModel::toggleLoadImages,
                         onViewPageSource = viewModel::openViewPageSource,
                         onOpenWebpageInfo = viewModel::openWebpageInfo,
+                        onOpenScreenshots = {
+                            viewModel.refreshScreenshotsList()
+                            viewModel.openModal(BrowserModal.SCREENSHOTS)
+                        },
                         onOpenUserscripts = { viewModel.openModal(BrowserModal.USERSCRIPTS) },
                         onSharePage = {
                             val tab = activeTab
@@ -523,6 +546,7 @@ fun BrowserScreen(
                                     onAddShortcut = { viewModel.openModal(BrowserModal.ADD_SHORTCUT) },
                                     onDeleteShortcut = viewModel::deleteShortcut,
                                     onOpenCustomize = { viewModel.openModal(BrowserModal.CUSTOMIZE_HOMEPAGE) },
+                                    onOpenDownloads = { viewModel.openModal(BrowserModal.DOWNLOADS) },
                                     onOpenGoogleApps = { viewModel.openModal(BrowserModal.GOOGLE_APPS) },
                                     onOpenIncognitoInfo = { viewModel.openModal(BrowserModal.INCOGNITO_INFO) }
                                 )
@@ -822,6 +846,8 @@ fun BrowserScreen(
                             filterLists = filterLists,
                             isUpdatingFilters = isUpdatingFilters,
                             loadedFilterRuleCount = loadedFilterRuleCount,
+                            storageUsage = storageUsage,
+                            isDefaultBrowser = isDefaultBrowser,
                             onValidateCustomSearch = viewModel::validateCustomSearchTemplate,
                             onUpdateSettings = viewModel::updateSettings,
                             onUpdateFiltersNow = viewModel::updateAdBlockFiltersNow,
@@ -831,12 +857,42 @@ fun BrowserScreen(
                             onOpenSitePermissions = { viewModel.openModal(BrowserModal.SITE_PERMISSIONS) },
                             onOpenUserscripts = { viewModel.openModal(BrowserModal.USERSCRIPTS) },
                             onOpenCustomizeHomepage = { viewModel.openModal(BrowserModal.CUSTOMIZE_HOMEPAGE) },
+                            onOpenDownloads = { viewModel.openModal(BrowserModal.DOWNLOADS) },
+                            onRequestDefaultBrowser = onRequestDefaultBrowser,
+                            onOpenAutofillSettings = onOpenAutofillSettings,
+                            onOpenAppNotificationSettings = onOpenAppNotificationSettings,
+                            onRefreshStorageUsage = viewModel::refreshStorageUsage,
                             onImportBookmarks = onImportBookmarks,
                             onExportBookmarks = onExportBookmarks,
                             onBackupSettings = onBackupSettings,
                             onRestoreSettings = onRestoreSettings,
                             onTrimMemory = viewModel::onTrimMemory,
                             onDismiss = { viewModel.openModal(BrowserModal.NONE) }
+                        )
+                    } else if (activeModal == BrowserModal.SITE_PERMISSIONS) {
+                        SiteSettingsScreen(
+                            settings = settings,
+                            knownSiteHosts = knownSiteHosts,
+                            siteControls = siteControls,
+                            sitePermissions = sitePermissions,
+                            permanentlyDeniedAndroidPerms = permanentlyDeniedPermissions,
+                            onUpdateSettings = viewModel::updateSettings,
+                            onSetSitePermission = viewModel::setSitePermission,
+                            onRevokeSitePermission = viewModel::revokeSitePermission,
+                            onSetSiteAdBlock = viewModel::setSiteAdBlockEnabled,
+                            onSetSiteJsOverride = viewModel::setSiteJavaScriptOverride,
+                            onSetSiteImagesOverride = viewModel::setSiteLoadImagesOverride,
+                            onSetSitePopupsOverride = viewModel::setSitePopupsOverride,
+                            onSetSiteSoundOverride = viewModel::setSiteSoundOverride,
+                            onSetSiteAutoDownloadsOverride = viewModel::setSiteAutoDownloadsOverride,
+                            onSetSiteDarkOverride = viewModel::setSiteDarkModeOverride,
+                            onSetSiteDesktopOverride = viewModel::setSiteDesktopModeOverride,
+                            onSetSiteInsecureOverride = viewModel::setSiteAllowInsecureContent,
+                            onResetSite = viewModel::resetSiteSettingsAndPermissions,
+                            onClearAllPermissions = viewModel::clearAllSitePermissions,
+                            onOpenAppSystemSettings = onOpenAppSystemSettings,
+                            onOpenAppNotificationSettings = onOpenAppNotificationSettings,
+                            onDismiss = { viewModel.openModal(BrowserModal.SETTINGS) }
                         )
                     }
                 }
@@ -855,6 +911,9 @@ fun BrowserScreen(
                     siteDesktopModeOverride = siteDesktopOverride,
                     siteJavaScriptOverride = siteJsOverride,
                     siteLoadImagesOverride = siteImagesOverride,
+                    sitePopupsOverride = sitePopupsOverride,
+                    siteSoundOverride = siteSoundOverride,
+                    siteAutoDownloadsOverride = siteAutoDownloadsOverride,
                     tabStats = currentTabStats,
                     onToggleSiteAdBlock = { enabled ->
                         if (currentHost.isNotBlank()) {
@@ -886,6 +945,22 @@ fun BrowserScreen(
                             viewModel.setSiteLoadImagesOverride(currentHost, mode)
                         }
                     },
+                    onSelectSitePopupsOverride = { mode ->
+                        if (currentHost.isNotBlank()) {
+                            viewModel.setSitePopupsOverride(currentHost, mode)
+                        }
+                    },
+                    onSelectSiteSoundOverride = { mode ->
+                        if (currentHost.isNotBlank()) {
+                            viewModel.setSiteSoundOverride(currentHost, mode)
+                        }
+                    },
+                    onSelectSiteAutoDownloadsOverride = { mode ->
+                        if (currentHost.isNotBlank()) {
+                            viewModel.setSiteAutoDownloadsOverride(currentHost, mode)
+                        }
+                    },
+                    onOpenSitePermissions = { viewModel.openModal(BrowserModal.SITE_PERMISSIONS) },
                     onOpenSettings = { viewModel.openModal(BrowserModal.SETTINGS) },
                     onDismiss = { viewModel.openModal(BrowserModal.NONE) }
                 )
@@ -949,13 +1024,30 @@ fun BrowserScreen(
                     onDismiss = { viewModel.openModal(BrowserModal.NONE) }
                 )
 
-                BrowserModal.DOWNLOADS -> DownloadsManagerDialog(
+                BrowserModal.DOWNLOADS -> DownloadsBottomSheet(
                     downloads = downloads,
                     onOpenFile = viewModel::requestOpenDownloadedFile,
+                    onShareFile = viewModel::shareDownloadedFile,
+                    onPauseDownload = viewModel::pauseDownload,
+                    onResumeDownload = viewModel::resumeDownload,
                     onRetry = viewModel::retryDownload,
-                    onCancelOrDelete = viewModel::cancelDownload,
+                    onCancelDownload = viewModel::cancelDownload,
+                    onConfirmDelete = viewModel::confirmDeleteDownload,
                     onOpenSystemDownloads = viewModel::openSystemDownloads,
-                    onClearHistory = viewModel::clearDownloadHistory,
+                    onClearCompleted = viewModel::clearDownloadHistory,
+                    onDismiss = { viewModel.openModal(BrowserModal.NONE) }
+                )
+
+                BrowserModal.SCREENSHOTS -> ScreenshotStudioBottomSheet(
+                    canCaptureWebPage = activeTab?.url != null && activeTab?.url != BrowserConstants.HOME_URL,
+                    isCapturing = isCapturingScreenshot,
+                    latestScreenshot = latestScreenshot,
+                    screenshots = screenshots,
+                    onCaptureVisible = onCaptureVisibleScreenshot,
+                    onCaptureFullPage = onCaptureFullPageScreenshot,
+                    onShareScreenshot = viewModel::shareScreenshot,
+                    onOpenScreenshot = viewModel::openScreenshot,
+                    onDeleteScreenshot = viewModel::deleteScreenshot,
                     onDismiss = { viewModel.openModal(BrowserModal.NONE) }
                 )
 
@@ -966,6 +1058,7 @@ fun BrowserScreen(
 
                 BrowserModal.CUSTOMIZE_HOMEPAGE -> CustomizeHomepageDialog(
                     settings = settings,
+                    isWallpaperMissing = viewModel.isWallpaperMissing(),
                     onUpdateSettings = viewModel::updateSettings,
                     onPickWallpaperImage = onPickWallpaperImage,
                     onClearWallpaper = viewModel::clearLocalWallpaper,
@@ -991,13 +1084,6 @@ fun BrowserScreen(
 
                 BrowserModal.CLEAR_BROWSING_DATA -> ClearBrowsingDataDialog(
                     onClear = viewModel::clearBrowsingData,
-                    onDismiss = { viewModel.openModal(BrowserModal.SETTINGS) }
-                )
-
-                BrowserModal.SITE_PERMISSIONS -> SitePermissionsDialog(
-                    permissions = sitePermissions,
-                    onRevoke = viewModel::revokeSitePermission,
-                    onClearAll = viewModel::clearAllSitePermissions,
                     onDismiss = { viewModel.openModal(BrowserModal.SETTINGS) }
                 )
 
@@ -1050,7 +1136,8 @@ fun BrowserScreen(
                 }
 
                 BrowserModal.NONE,
-                BrowserModal.SETTINGS -> Unit
+                BrowserModal.SETTINGS,
+                BrowserModal.SITE_PERMISSIONS -> Unit
             }
 
             pageSourceState?.let { srcState ->
@@ -1115,6 +1202,35 @@ fun BrowserScreen(
                     item = apkItem,
                     onConfirm = viewModel::confirmApkInstall,
                     onDismiss = viewModel::dismissApkInstall
+                )
+            }
+
+            pendingPermanentDeniedPrompt?.let { permLabel ->
+                AlertDialog(
+                    onDismissRequest = viewModel::dismissPermanentPermissionSettings,
+                    title = { Text("Permission Disabled in Android") },
+                    text = {
+                        Text(
+                            "$permLabel permission is permanently denied at the Android system level. " +
+                                "Open Android App Settings to allow it before granting access to websites."
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                viewModel.dismissPermanentPermissionSettings()
+                                onOpenAppSystemSettings()
+                            },
+                            modifier = Modifier.testTag("open_app_settings_confirm_button")
+                        ) {
+                            Text("Open App Settings")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = viewModel::dismissPermanentPermissionSettings) {
+                            Text("Not now")
+                        }
+                    }
                 )
             }
         }

@@ -1,8 +1,13 @@
 package com.akash.desktopbrowser.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.akash.desktopbrowser.model.BookmarkFolder
@@ -10,6 +15,7 @@ import com.akash.desktopbrowser.model.BookmarkItem
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.BrowserTab
 import com.akash.desktopbrowser.model.DownloadItem
+import com.akash.desktopbrowser.model.DownloadState
 import com.akash.desktopbrowser.model.HistoryItem
 import com.akash.desktopbrowser.model.ReadLaterItem
 import com.akash.desktopbrowser.model.SavedWebPageItem
@@ -17,13 +23,24 @@ import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.model.ShortcutItem
 import com.akash.desktopbrowser.model.SuggestionItem
 import com.akash.desktopbrowser.model.UserscriptItem
+import com.akash.desktopbrowser.security.SecurityUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+data class StorageUsageSummary(
+    val cacheBytes: Long = 0L,
+    val savedPagesBytes: Long = 0L,
+    val downloadsTempBytes: Long = 0L,
+    val savedPagesCount: Int = 0
+)
 
 class BrowserRepository(context: Context) {
 
@@ -56,14 +73,24 @@ class BrowserRepository(context: Context) {
     }
 
     val downloadsFlow: Flow<List<DownloadItem>> = dao.observeDownloads().map { list ->
-        list.map {
+        list.map { entity ->
+            val parsedState = runCatching { DownloadState.valueOf(entity.state) }
+                .getOrDefault(DownloadState.PENDING)
             DownloadItem(
-                id = it.id,
-                downloadManagerId = it.downloadManagerId,
-                fileName = it.fileName,
-                url = it.url,
-                mimeType = it.mimeType,
-                timestamp = it.timestamp
+                id = entity.id,
+                downloadManagerId = entity.downloadManagerId,
+                fileName = entity.fileName,
+                url = entity.url,
+                mimeType = entity.mimeType,
+                bytesDownloaded = entity.bytesDownloaded,
+                totalBytes = entity.totalBytes,
+                speedBytesPerSec = 0L,
+                state = parsedState,
+                localUri = entity.localUri,
+                failureReason = entity.failureReason,
+                sourceHost = entity.sourceHost,
+                supportsPauseResume = entity.supportsPauseResume,
+                timestamp = entity.timestamp
             )
         }
     }
@@ -112,6 +139,23 @@ class BrowserRepository(context: Context) {
     val siteControlsFlow: Flow<List<SiteControlEntity>> = dao.observeSiteControls()
     val sitePermissionsFlow: Flow<List<SitePermissionEntity>> = dao.observeSitePermissions()
     val filterListsFlow: Flow<List<FilterListEntity>> = dao.observeFilterLists()
+
+    val knownSiteHostsFlow: Flow<List<String>> = combine(
+        historyFlow,
+        siteControlsFlow,
+        sitePermissionsFlow
+    ) { history, controls, perms ->
+        val hosts = LinkedHashSet<String>()
+        controls.forEach { if (it.host.isNotBlank()) hosts.add(it.host.lowercase()) }
+        perms.forEach { if (it.host.isNotBlank()) hosts.add(it.host.lowercase()) }
+        history.forEach { item ->
+            val h = SecurityUtils.extractHost(item.url)
+            if (h.isNotBlank() && h != "appassets.androidplatform.net") {
+                hosts.add(h.lowercase())
+            }
+        }
+        hosts.sorted()
+    }
 
     suspend fun seedDefaultsIfNeeded() = withContext(Dispatchers.IO) {
         if (dao.folderCount() == 0) {
@@ -217,6 +261,13 @@ class BrowserRepository(context: Context) {
                 fileName = item.fileName,
                 url = item.url,
                 mimeType = item.mimeType,
+                bytesDownloaded = item.bytesDownloaded,
+                totalBytes = item.totalBytes,
+                state = item.state.name,
+                localUri = item.localUri,
+                failureReason = item.failureReason,
+                sourceHost = item.sourceHost,
+                supportsPauseResume = item.supportsPauseResume,
                 timestamp = item.timestamp
             )
         )
@@ -303,7 +354,7 @@ class BrowserRepository(context: Context) {
         dao.deleteUserscript(id)
     }
 
-    // --- Saved Offline Webpages (.mht) ---
+    // --- Saved Offline Webpages (.html) ---
     fun getSavedPagesDir(): File {
         val dir = File(appContext.filesDir, "saved_pages")
         if (!dir.exists()) dir.mkdirs()
@@ -381,14 +432,14 @@ class BrowserRepository(context: Context) {
 
     private suspend fun updateSiteControl(host: String, transform: (SiteControlEntity?) -> SiteControlEntity) =
         withContext(Dispatchers.IO) {
-            val clean = host.lowercase()
+            val clean = host.lowercase().trim()
             if (clean.isBlank()) return@withContext
             val existing = dao.getSiteControl(clean)
             dao.upsertSiteControl(transform(existing).copy(host = clean, updatedAt = System.currentTimeMillis()))
         }
 
     suspend fun getSiteControl(host: String): SiteControlEntity? = withContext(Dispatchers.IO) {
-        dao.getSiteControl(host.lowercase())
+        dao.getSiteControl(host.lowercase().trim())
     }
 
     suspend fun setSiteAdBlockEnabled(host: String, enabled: Boolean) {
@@ -427,16 +478,43 @@ class BrowserRepository(context: Context) {
         }
     }
 
+    suspend fun setSitePopupsOverride(host: String, mode: String) {
+        updateSiteControl(host) { cur ->
+            (cur ?: SiteControlEntity(host)).copy(popupsOverride = mode)
+        }
+    }
+
+    suspend fun setSiteSoundOverride(host: String, mode: String) {
+        updateSiteControl(host) { cur ->
+            (cur ?: SiteControlEntity(host)).copy(soundOverride = mode)
+        }
+    }
+
+    suspend fun setSiteAutoDownloadsOverride(host: String, mode: String) {
+        updateSiteControl(host) { cur ->
+            (cur ?: SiteControlEntity(host)).copy(autoDownloadsOverride = mode)
+        }
+    }
+
+    suspend fun resetSiteSettingsAndPermissions(host: String) = withContext(Dispatchers.IO) {
+        val clean = host.lowercase().trim()
+        if (clean.isBlank()) return@withContext
+        dao.deleteSiteControl(clean)
+        dao.deleteSitePermissionsForHost(clean)
+    }
+
     suspend fun getSitePermission(host: String, permission: String): SitePermissionEntity? =
         withContext(Dispatchers.IO) {
-            dao.getSitePermission(host.lowercase(), permission)
+            dao.getSitePermission(host.lowercase().trim(), permission)
         }
 
     suspend fun setSitePermission(host: String, permission: String, granted: Boolean) =
         withContext(Dispatchers.IO) {
+            val clean = host.lowercase().trim()
+            if (clean.isBlank()) return@withContext
             dao.upsertSitePermission(
                 SitePermissionEntity(
-                    host = host.lowercase(),
+                    host = clean,
                     permission = permission,
                     granted = granted,
                     updatedAt = System.currentTimeMillis()
@@ -446,7 +524,7 @@ class BrowserRepository(context: Context) {
 
     suspend fun revokeSitePermission(host: String, permission: String) =
         withContext(Dispatchers.IO) {
-            dao.deleteSitePermission(host.lowercase(), permission)
+            dao.deleteSitePermission(host.lowercase().trim(), permission)
         }
 
     suspend fun clearSitePermissionsSince(sinceTimestamp: Long?) =
@@ -475,27 +553,126 @@ class BrowserRepository(context: Context) {
 
     suspend fun saveLocalWallpaperFromUri(uri: Uri): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val dest = File(appContext.filesDir, "custom_wallpaper.jpg")
-            appContext.contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            } ?: return@withContext null
-            LOCAL_WALLPAPER_URI
+            val decoded = decodeScaledWallpaperBitmap(uri, maxDimension = MAX_WALLPAPER_DIMENSION_PX)
+                ?: return@withContext null
+
+            val jpegDest = File(appContext.filesDir, WALLPAPER_FILENAME)
+            val tmpFile = File(appContext.filesDir, "${WALLPAPER_FILENAME}.tmp")
+            val compressedOk = tmpFile.outputStream().use { out ->
+                val fmt = if (decoded.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                decoded.compress(fmt, 90, out)
+            }
+            decoded.recycle()
+
+            if (!compressedOk || !tmpFile.exists() || tmpFile.length() <= 0L) {
+                tmpFile.delete()
+                return@withContext null
+            }
+
+            if (jpegDest.exists()) jpegDest.delete()
+            if (!tmpFile.renameTo(jpegDest)) {
+                tmpFile.copyTo(jpegDest, overwrite = true)
+                tmpFile.delete()
+            }
+
+            // Versioned token guarantees StateFlow/DataStore emission and immediate UI refresh
+            // even when replacing an earlier custom wallpaper.
+            "$LOCAL_WALLPAPER_URI?v=${System.currentTimeMillis()}"
         }.getOrNull()
     }
 
+    private fun decodeScaledWallpaperBitmap(uri: Uri, maxDimension: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decodedByEngine = runCatching {
+                val source = ImageDecoder.createSource(appContext.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val largest = max(w, h)
+                    if (largest > maxDimension && largest > 0) {
+                        val scale = maxDimension.toFloat() / largest.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).roundToInt().coerceAtLeast(1),
+                            (h * scale).roundToInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.getOrNull()
+            if (decodedByEngine != null) return decodedByEngine
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        appContext.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
+
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > maxDimension) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val raw = appContext.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+
+        val orientation = runCatching {
+            appContext.contentResolver.openInputStream(uri)?.use { exifStream ->
+                ExifInterface(exifStream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+        return rotateBitmapByExif(raw, orientation)
+    }
+
+    private fun rotateBitmapByExif(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            else -> return bitmap
+        }
+        return runCatching {
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated !== bitmap) bitmap.recycle()
+            rotated
+        }.getOrDefault(bitmap)
+    }
+
+    fun isLocalWallpaperAvailable(): Boolean {
+        val file = File(appContext.filesDir, WALLPAPER_FILENAME)
+        return file.exists() && file.length() > 0L
+    }
+
     suspend fun clearLocalWallpaper() = withContext(Dispatchers.IO) {
-        runCatching { File(appContext.filesDir, "custom_wallpaper.jpg").delete() }
+        runCatching { File(appContext.filesDir, WALLPAPER_FILENAME).delete() }
     }
 
     suspend fun loadBitmapFromUrl(imageUrl: String): ImageBitmap? = withContext(Dispatchers.IO) {
-        if (imageUrl == LOCAL_WALLPAPER_URI) {
-            val localFile = File(appContext.filesDir, "custom_wallpaper.jpg")
-            if (!localFile.exists()) return@withContext null
+        if (imageUrl == LOCAL_WALLPAPER_URI || imageUrl.startsWith("$LOCAL_WALLPAPER_URI?")) {
+            val localFile = File(appContext.filesDir, WALLPAPER_FILENAME)
+            if (!localFile.exists() || localFile.length() <= 0L) return@withContext null
             return@withContext runCatching {
-                val options = BitmapFactory.Options().apply { inSampleSize = 2 }
-                BitmapFactory.decodeFile(localFile.absolutePath, options)?.asImageBitmap()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(localFile.absolutePath, bounds)
+                var sample = 1
+                while (max(bounds.outWidth / sample, bounds.outHeight / sample) > MAX_WALLPAPER_DIMENSION_PX) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeFile(localFile.absolutePath, opts)?.asImageBitmap()
             }.getOrNull()
         }
         if (!imageUrl.startsWith("https://") && !imageUrl.startsWith("http://")) return@withContext null
@@ -520,6 +697,33 @@ class BrowserRepository(context: Context) {
         }
     }
 
+    suspend fun computeStorageUsageSummary(): StorageUsageSummary = withContext(Dispatchers.IO) {
+        fun dirSize(dir: File?): Long {
+            if (dir == null || !dir.exists()) return 0L
+            if (dir.isFile) return dir.length()
+            var total = 0L
+            dir.listFiles()?.forEach { child ->
+                total += dirSize(child)
+            }
+            return total
+        }
+
+        val appCache = dirSize(appContext.cacheDir)
+        val webViewCache = dirSize(File(appContext.applicationInfo.dataDir, "app_webview/Default/Cache"))
+        val savedDir = getSavedPagesDir()
+        val savedFiles = savedDir.listFiles()?.filter { it.isFile }.orEmpty()
+        val savedBytes = savedFiles.sumOf { it.length() }
+        val partialDir = File(appContext.filesDir, "downloads")
+        val partialBytes = dirSize(partialDir)
+
+        StorageUsageSummary(
+            cacheBytes = appCache + webViewCache,
+            savedPagesBytes = savedBytes,
+            downloadsTempBytes = partialBytes,
+            savedPagesCount = savedFiles.size
+        )
+    }
+
     suspend fun restoreBackupBundle(bundle: SettingsBackupBundle) {
         settingsStore.updateSettings(bundle.settings)
         bundle.folders.forEach { saveFolder(it) }
@@ -531,5 +735,7 @@ class BrowserRepository(context: Context) {
 
     companion object {
         const val LOCAL_WALLPAPER_URI = "local://custom_wallpaper"
+        private const val WALLPAPER_FILENAME = "custom_wallpaper.jpg"
+        private const val MAX_WALLPAPER_DIMENSION_PX = 1920
     }
 }

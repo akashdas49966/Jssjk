@@ -117,6 +117,7 @@ fun BrowserToolbar(
     onToggleLoadImages: () -> Unit = {},
     onViewPageSource: () -> Unit = {},
     onOpenWebpageInfo: () -> Unit = {},
+    onOpenScreenshots: () -> Unit = {},
     onOpenUserscripts: () -> Unit = {},
     onSharePage: () -> Unit = {},
     onCopyLink: () -> Unit = {},
@@ -572,6 +573,15 @@ fun BrowserToolbar(
                             onClick = {
                                 overflowExpanded = false
                                 onOpenWebpageInfo()
+                            }
+                        )
+                        MenuActionRow(
+                            icon = AppIcons.CropSquare(),
+                            label = stringResource(R.string.menu_screenshot),
+                            testTag = "menu_screenshot",
+                            onClick = {
+                                overflowExpanded = false
+                                onOpenScreenshots()
                             }
                         )
 

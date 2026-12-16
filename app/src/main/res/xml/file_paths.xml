@@ -2,5 +2,7 @@
 <paths>
     <cache-path name="shared_exports" path="exports/" />
     <files-path name="app_apks" path="apks/" />
+    <files-path name="app_partial_downloads" path="downloads/" />
     <external-files-path name="app_downloads" path="Download/" />
+    <external-files-path name="app_pictures" path="Pictures/" />
 </paths>

@@ -500,96 +500,6 @@ fun HistoryManagerDialog(
 }
 
 @Composable
-fun DownloadsManagerDialog(
-    downloads: List<DownloadItem>,
-    onOpenFile: (DownloadItem) -> Unit,
-    onRetry: (DownloadItem) -> Unit,
-    onCancelOrDelete: (DownloadItem) -> Unit,
-    onOpenSystemDownloads: () -> Unit,
-    onClearHistory: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Downloads Manager") },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (downloads.isEmpty()) {
-                    Text(
-                        "No downloads yet. Files downloaded from webpages will track live progress here.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
-                        items(downloads, key = { it.id }) { item ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(AppIcons.Download(), contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = item.fileName,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(item.state.label, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    if (item.state == DownloadState.DOWNLOADING && item.totalBytes > 0L) {
-                                        Spacer(Modifier.height(4.dp))
-                                        val pct = (item.bytesDownloaded.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
-                                        LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth())
-                                    }
-                                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                        if (item.state == DownloadState.COMPLETED) {
-                                            TextButton(onClick = { onOpenFile(item) }) {
-                                                Icon(AppIcons.OpenInNew(), contentDescription = null, modifier = Modifier.size(14.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Open", fontSize = 12.sp)
-                                            }
-                                        }
-                                        if (item.state == DownloadState.FAILED || item.state == DownloadState.CANCELLED) {
-                                            TextButton(onClick = { onRetry(item) }) {
-                                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Retry", fontSize = 12.sp)
-                                            }
-                                        }
-                                        TextButton(onClick = { onCancelOrDelete(item) }) {
-                                            Text("Remove", fontSize = 12.sp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (downloads.isNotEmpty()) {
-                    TextButton(onClick = onClearHistory) { Text("Clear List") }
-                }
-                Button(onClick = onOpenSystemDownloads) { Text("System Downloads") }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        }
-    )
-}
-
-@Composable
 fun CloseConfirmDialog(
     tabCount: Int,
     onCloseThisTab: () -> Unit,
@@ -706,6 +616,7 @@ fun AddShortcutDialog(
 @Composable
 fun CustomizeHomepageDialog(
     settings: BrowserSettings,
+    isWallpaperMissing: Boolean = false,
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onPickWallpaperImage: () -> Unit = {},
     onClearWallpaper: () -> Unit = {},
@@ -717,6 +628,8 @@ fun CustomizeHomepageDialog(
         )
     }
     var homeUrlInput by remember(settings.homepageUrl) { mutableStateOf(settings.homepageUrl) }
+    val hasCustomSelected = settings.homepageBackground == HomepageBackground.CUSTOM_IMAGE &&
+        settings.customBackgroundUrl.isNotBlank()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -762,24 +675,54 @@ fun CustomizeHomepageDialog(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedButton(
                         onClick = onPickWallpaperImage,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("pick_wallpaper_button")
                     ) {
                         Icon(AppIcons.Image(), contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Pick Wallpaper", fontSize = 12.sp)
+                        Text(
+                            text = if (hasCustomSelected) "Change Wallpaper" else "Select Picture",
+                            fontSize = 12.sp
+                        )
                     }
-                    if (settings.homepageBackground == HomepageBackground.CUSTOM_IMAGE) {
-                        TextButton(onClick = onClearWallpaper) {
-                            Text("Reset", fontSize = 12.sp)
+                    if (hasCustomSelected || settings.homepageBackground == HomepageBackground.CUSTOM_IMAGE) {
+                        OutlinedButton(
+                            onClick = onClearWallpaper,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("remove_wallpaper_button")
+                        ) {
+                            Text("Remove Wallpaper", fontSize = 12.sp)
                         }
                     }
                 }
+                if (isWallpaperMissing) {
+                    Text(
+                        text = "Selected wallpaper image could not be loaded (moved or deleted). Select another picture.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 if (settings.homepageBackground == HomepageBackground.CUSTOM_IMAGE) {
+                    Text("Wallpaper Scaling", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.akash.desktopbrowser.model.WallpaperScale.entries.forEach { scale ->
+                            FilterChip(
+                                selected = settings.wallpaperScale == scale,
+                                onClick = { onUpdateSettings { it.copy(wallpaperScale = scale) } },
+                                label = { Text(scale.label, fontSize = 11.sp) },
+                                modifier = Modifier.testTag("wallpaper_scale_${scale.id}")
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = customUrl,
                         onValueChange = { customUrl = it },

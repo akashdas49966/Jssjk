@@ -10,7 +10,9 @@ import com.akash.desktopbrowser.model.HomepageBackground
 import com.akash.desktopbrowser.model.ReadLaterItem
 import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.model.ShortcutItem
+import com.akash.desktopbrowser.model.SitePermissionPolicy
 import com.akash.desktopbrowser.model.UserscriptItem
+import com.akash.desktopbrowser.model.WallpaperScale
 import com.akash.desktopbrowser.model.WebsiteDarkMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -166,6 +168,7 @@ object BookmarkImportExportHelper {
             put("showRecentlyVisited", settings.showRecentlyVisited)
             put("homepageBackground", settings.homepageBackground.id)
             put("customBackgroundUrl", settings.customBackgroundUrl)
+            put("wallpaperScale", settings.wallpaperScale.id)
             put("toolbarShowHome", settings.toolbarShowHome)
             put("toolbarShowBookmarks", settings.toolbarShowBookmarks)
             put("toolbarShowDownloads", settings.toolbarShowDownloads)
@@ -174,6 +177,16 @@ object BookmarkImportExportHelper {
             put("gestureSwipeNavEnabled", settings.gestureSwipeNavEnabled)
             put("gestureSwipeTabSwitchEnabled", settings.gestureSwipeTabSwitchEnabled)
             put("gesturePullToRefreshEnabled", settings.gesturePullToRefreshEnabled)
+            put("downloadOverWifiOnly", settings.downloadOverWifiOnly)
+            put("askBeforeDownloading", settings.askBeforeDownloading)
+            put("downloadNotificationsEnabled", settings.downloadNotificationsEnabled)
+            put("preferredLanguageCode", settings.preferredLanguageCode)
+            put("soundEnabledGlobally", settings.soundEnabledGlobally)
+            put("locationPermissionPolicy", settings.locationPermissionPolicy.id)
+            put("cameraPermissionPolicy", settings.cameraPermissionPolicy.id)
+            put("microphonePermissionPolicy", settings.microphonePermissionPolicy.id)
+            put("automaticDownloadsPolicy", settings.automaticDownloadsPolicy.id)
+            put("protectedContentPolicy", settings.protectedContentPolicy.id)
         }
         root.put("settings", s)
 
@@ -280,6 +293,7 @@ object BookmarkImportExportHelper {
                 showRecentlyVisited = sObj.optBoolean("showRecentlyVisited", currentSettings.showRecentlyVisited),
                 homepageBackground = HomepageBackground.fromId(sObj.optString("homepageBackground", currentSettings.homepageBackground.id)),
                 customBackgroundUrl = sObj.optString("customBackgroundUrl", currentSettings.customBackgroundUrl),
+                wallpaperScale = WallpaperScale.fromId(sObj.optString("wallpaperScale", currentSettings.wallpaperScale.id)),
                 toolbarShowHome = sObj.optBoolean("toolbarShowHome", currentSettings.toolbarShowHome),
                 toolbarShowBookmarks = sObj.optBoolean("toolbarShowBookmarks", currentSettings.toolbarShowBookmarks),
                 toolbarShowDownloads = sObj.optBoolean("toolbarShowDownloads", currentSettings.toolbarShowDownloads),
@@ -287,7 +301,27 @@ object BookmarkImportExportHelper {
                 toolbarShowShield = sObj.optBoolean("toolbarShowShield", currentSettings.toolbarShowShield),
                 gestureSwipeNavEnabled = sObj.optBoolean("gestureSwipeNavEnabled", currentSettings.gestureSwipeNavEnabled),
                 gestureSwipeTabSwitchEnabled = sObj.optBoolean("gestureSwipeTabSwitchEnabled", currentSettings.gestureSwipeTabSwitchEnabled),
-                gesturePullToRefreshEnabled = sObj.optBoolean("gesturePullToRefreshEnabled", currentSettings.gesturePullToRefreshEnabled)
+                gesturePullToRefreshEnabled = sObj.optBoolean("gesturePullToRefreshEnabled", currentSettings.gesturePullToRefreshEnabled),
+                downloadOverWifiOnly = sObj.optBoolean("downloadOverWifiOnly", currentSettings.downloadOverWifiOnly),
+                askBeforeDownloading = sObj.optBoolean("askBeforeDownloading", currentSettings.askBeforeDownloading),
+                downloadNotificationsEnabled = sObj.optBoolean("downloadNotificationsEnabled", currentSettings.downloadNotificationsEnabled),
+                preferredLanguageCode = sObj.optString("preferredLanguageCode", currentSettings.preferredLanguageCode),
+                soundEnabledGlobally = sObj.optBoolean("soundEnabledGlobally", currentSettings.soundEnabledGlobally),
+                locationPermissionPolicy = SitePermissionPolicy.fromId(
+                    sObj.optString("locationPermissionPolicy", currentSettings.locationPermissionPolicy.id)
+                ),
+                cameraPermissionPolicy = SitePermissionPolicy.fromId(
+                    sObj.optString("cameraPermissionPolicy", currentSettings.cameraPermissionPolicy.id)
+                ),
+                microphonePermissionPolicy = SitePermissionPolicy.fromId(
+                    sObj.optString("microphonePermissionPolicy", currentSettings.microphonePermissionPolicy.id)
+                ),
+                automaticDownloadsPolicy = SitePermissionPolicy.fromId(
+                    sObj.optString("automaticDownloadsPolicy", currentSettings.automaticDownloadsPolicy.id)
+                ),
+                protectedContentPolicy = SitePermissionPolicy.fromId(
+                    sObj.optString("protectedContentPolicy", currentSettings.protectedContentPolicy.id)
+                )
             )
 
             val foldersArr = root.optJSONArray("folders") ?: JSONArray()

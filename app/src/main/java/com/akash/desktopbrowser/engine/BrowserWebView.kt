@@ -163,6 +163,12 @@ class BrowserWebViewPool(
     private var siteDesktopOverrides: Map<String, String> = emptyMap()
 
     @Volatile
+    private var sitePopupOverrides: Map<String, String> = emptyMap()
+
+    @Volatile
+    private var siteSoundOverrides: Map<String, String> = emptyMap()
+
+    @Volatile
     private var activeUserscripts: List<UserscriptItem> = emptyList()
 
     @Volatile
@@ -192,6 +198,8 @@ class BrowserWebViewPool(
         siteJsMap: Map<String, String> = emptyMap(),
         siteImagesMap: Map<String, String> = emptyMap(),
         siteDesktopMap: Map<String, String> = emptyMap(),
+        sitePopupMap: Map<String, String> = emptyMap(),
+        siteSoundMap: Map<String, String> = emptyMap(),
         userscripts: List<UserscriptItem> = activeUserscripts
     ) {
         currentSettings = settings
@@ -201,6 +209,8 @@ class BrowserWebViewPool(
         siteJsOverrides = siteJsMap
         siteImageOverrides = siteImagesMap
         siteDesktopOverrides = siteDesktopMap
+        sitePopupOverrides = sitePopupMap
+        siteSoundOverrides = siteSoundMap
         activeUserscripts = userscripts
         liveViews.forEach { (tabId, webView) ->
             tabMeta[tabId]?.let { tab ->
@@ -399,6 +409,8 @@ class BrowserWebViewPool(
             "MOBILE" -> false
             else -> tab.isDesktopMode
         }
+        val effectiveBlockPopups = resolveEffectiveBlockPopups(currentHost)
+        val effectiveSoundAllowed = resolveEffectiveSoundAllowed(currentHost)
 
         val ws = webView.settings
         ws.javaScriptEnabled = effectiveJs
@@ -420,7 +432,8 @@ class BrowserWebViewPool(
         ws.displayZoomControls = false
         ws.defaultFontSize = settings.fontSizeSp.coerceIn(12, 24)
         ws.textZoom = tab.zoomPercent.coerceIn(50, 200)
-        ws.javaScriptCanOpenWindowsAutomatically = !settings.blockPopupsAndRedirects
+        ws.mediaPlaybackRequiresUserGesture = !effectiveSoundAllowed
+        ws.javaScriptCanOpenWindowsAutomatically = !effectiveBlockPopups
         ws.setSupportMultipleWindows(true)
 
         // Never allow mixed content by default; per-site explicit override enables compatibility mode
@@ -623,7 +636,7 @@ class BrowserWebViewPool(
                         val currentHost = pageHosts[tab.id].orEmpty()
                         val targetHost = SecurityUtils.extractHost(policy.normalizedUrl)
                         val shouldBlockRedirect = RedirectGuardPolicy.shouldBlockCrossOriginRedirect(
-                            blockPopupsAndRedirects = currentSettings.blockPopupsAndRedirects,
+                            blockPopupsAndRedirects = resolveEffectiveBlockPopups(currentHost),
                             isForMainFrame = request.isForMainFrame,
                             isServerRedirect = isServerRedirect,
                             hasUserGesture = request.hasGesture(),
@@ -676,6 +689,7 @@ class BrowserWebViewPool(
 
                 injectReferrerPrivacyPolicy(view)
                 injectDarkMediaProtectionCss(view, host)
+                injectSoundMuteScriptIfNeeded(view, host)
                 injectMatchingUserscripts(view, url, "document-start")
 
                 callbacks.onRendererResponsiveStateChanged(tab.id, false)
@@ -719,6 +733,7 @@ class BrowserWebViewPool(
                 }
                 injectReferrerPrivacyPolicy(view)
                 injectDarkMediaProtectionCss(view, host)
+                injectSoundMuteScriptIfNeeded(view, host)
                 injectMatchingUserscripts(view, url, "document-end")
 
                 val title = view.title?.takeIf { it.isNotBlank() } ?: url
@@ -882,16 +897,23 @@ class BrowserWebViewPool(
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
-                val host = request.origin?.host?.lowercase().orEmpty()
+                val originUri = request.origin
+                val scheme = originUri?.scheme?.lowercase().orEmpty()
+                val host = originUri?.host?.lowercase().orEmpty()
+                if ((scheme != "http" && scheme != "https") || host.isEmpty()) {
+                    request.deny()
+                    return
+                }
                 val mapped = buildList {
                     request.resources.forEach { res ->
                         when (res) {
                             PermissionRequest.RESOURCE_VIDEO_CAPTURE -> add("CAMERA")
                             PermissionRequest.RESOURCE_AUDIO_CAPTURE -> add("MICROPHONE")
+                            PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> add("PROTECTED_CONTENT")
                         }
                     }
                 }.distinct()
-                if (mapped.isEmpty() || host.isEmpty()) {
+                if (mapped.isEmpty()) {
                     request.deny()
                     return
                 }
@@ -903,10 +925,12 @@ class BrowserWebViewPool(
                 callback: GeolocationPermissions.Callback?
             ) {
                 if (origin.isNullOrBlank() || callback == null) return
+                val parsedUri = runCatching { Uri.parse(origin) }.getOrNull()
+                val scheme = parsedUri?.scheme?.lowercase().orEmpty()
                 val host = SecurityUtils.extractHost(origin).ifBlank {
-                    Uri.parse(origin).host?.lowercase().orEmpty()
+                    parsedUri?.host?.lowercase().orEmpty()
                 }
-                if (host.isEmpty()) {
+                if ((scheme != "http" && scheme != "https") || host.isEmpty()) {
                     callback.invoke(origin, false, false)
                     return
                 }
@@ -919,7 +943,8 @@ class BrowserWebViewPool(
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
-                if (currentSettings.blockPopupsAndRedirects && !isUserGesture) {
+                val activeHost = pageHosts[tab.id].orEmpty()
+                if (resolveEffectiveBlockPopups(activeHost) && !isUserGesture) {
                     callbacks.onPopupBlocked(tab.id)
                     return false
                 }
@@ -1087,12 +1112,80 @@ class BrowserWebViewPool(
         webView.evaluateJavascript(js, null)
     }
 
-    private fun buildPrivacyHeaders(): Map<String, String> {
-        return if (currentSettings.sendDntAndGpcHeaders) {
-            mapOf("DNT" to "1", "Sec-GPC" to "1")
-        } else {
-            emptyMap()
+    private fun resolveEffectiveBlockPopups(host: String): Boolean {
+        return when (sitePopupOverrides[host.lowercase()]) {
+            "ALLOW" -> false
+            "BLOCK" -> true
+            else -> currentSettings.blockPopupsAndRedirects
         }
+    }
+
+    private fun resolveEffectiveSoundAllowed(host: String): Boolean {
+        return when (siteSoundOverrides[host.lowercase()]) {
+            "ALLOW" -> true
+            "BLOCK" -> false
+            else -> currentSettings.soundEnabledGlobally
+        }
+    }
+
+    private fun injectSoundMuteScriptIfNeeded(webView: WebView, host: String) {
+        if (!webView.settings.javaScriptEnabled) return
+        val muted = !resolveEffectiveSoundAllowed(host)
+        val js = if (muted) {
+            """
+            (function() {
+              try {
+                window.__akashMuteActive = true;
+                var muteAll = function() {
+                  if (!window.__akashMuteActive) return;
+                  var nodes = document.querySelectorAll('audio,video');
+                  for (var i = 0; i < nodes.length; i++) {
+                    nodes[i].muted = true;
+                    nodes[i].volume = 0;
+                  }
+                };
+                muteAll();
+                if (!window.__akashMuteObserver && window.MutationObserver && document.documentElement) {
+                  window.__akashMuteObserver = new MutationObserver(muteAll);
+                  window.__akashMuteObserver.observe(document.documentElement, { childList: true, subtree: true });
+                }
+              } catch (e) {}
+            })();
+            """.trimIndent()
+        } else {
+            """
+            (function() {
+              try {
+                if (window.__akashMuteActive) {
+                  window.__akashMuteActive = false;
+                  if (window.__akashMuteObserver) {
+                    window.__akashMuteObserver.disconnect();
+                    window.__akashMuteObserver = null;
+                  }
+                  var nodes = document.querySelectorAll('audio,video');
+                  for (var i = 0; i < nodes.length; i++) {
+                    nodes[i].muted = false;
+                    nodes[i].volume = 1;
+                  }
+                }
+              } catch (e) {}
+            })();
+            """.trimIndent()
+        }
+        webView.evaluateJavascript(js, null)
+    }
+
+    private fun buildPrivacyHeaders(): Map<String, String> {
+        val headers = mutableMapOf<String, String>()
+        if (currentSettings.sendDntAndGpcHeaders) {
+            headers["DNT"] = "1"
+            headers["Sec-GPC"] = "1"
+        }
+        val lang = currentSettings.preferredLanguageCode.trim()
+        if (lang.isNotEmpty()) {
+            headers["Accept-Language"] = "$lang,en;q=0.8"
+        }
+        return headers
     }
 
     private fun clearPendingSecurityHandlers(tabId: String) {

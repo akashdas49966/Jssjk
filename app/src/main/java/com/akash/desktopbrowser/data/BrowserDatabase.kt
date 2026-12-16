@@ -45,6 +45,13 @@ data class DownloadEntity(
     val fileName: String,
     val url: String,
     val mimeType: String,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = -1L,
+    val state: String = "PENDING",
+    val localUri: String = "",
+    val failureReason: String = "",
+    val sourceHost: String = "",
+    val supportsPauseResume: Boolean = true,
     val timestamp: Long
 )
 
@@ -77,13 +84,16 @@ data class SiteControlEntity(
     val desktopModeOverride: String = "AUTO", // AUTO, DESKTOP, MOBILE
     val javaScriptOverride: String = "AUTO", // AUTO, ALLOW, BLOCK
     val loadImagesOverride: String = "AUTO", // AUTO, ALLOW, BLOCK
+    val popupsOverride: String = "AUTO", // AUTO, ALLOW, BLOCK
+    val soundOverride: String = "AUTO", // AUTO, ALLOW, BLOCK
+    val autoDownloadsOverride: String = "AUTO", // AUTO, ASK, ALLOW, BLOCK
     val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "site_permissions", primaryKeys = ["host", "permission"])
 data class SitePermissionEntity(
     val host: String,
-    val permission: String, // CAMERA, MICROPHONE, LOCATION, NOTIFICATIONS
+    val permission: String, // LOCATION, CAMERA, MICROPHONE, PROTECTED_CONTENT, etc.
     val granted: Boolean,
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -239,6 +249,9 @@ interface BrowserDao {
     @Query("DELETE FROM site_permissions WHERE host = :host AND permission = :permission")
     suspend fun deleteSitePermission(host: String, permission: String)
 
+    @Query("DELETE FROM site_permissions WHERE host = :host")
+    suspend fun deleteSitePermissionsForHost(host: String)
+
     @Query("DELETE FROM site_permissions WHERE updatedAt >= :sinceTimestamp")
     suspend fun deleteSitePermissionsSince(sinceTimestamp: Long)
 
@@ -305,7 +318,7 @@ interface BrowserDao {
         ReadLaterEntity::class,
         UserscriptEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -413,6 +426,21 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `bytesDownloaded` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `totalBytes` INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `state` TEXT NOT NULL DEFAULT 'PENDING'")
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `localUri` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `failureReason` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `sourceHost` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `supportsPauseResume` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `site_controls` ADD COLUMN `popupsOverride` TEXT NOT NULL DEFAULT 'AUTO'")
+                db.execSQL("ALTER TABLE `site_controls` ADD COLUMN `soundOverride` TEXT NOT NULL DEFAULT 'AUTO'")
+                db.execSQL("ALTER TABLE `site_controls` ADD COLUMN `autoDownloadsOverride` TEXT NOT NULL DEFAULT 'AUTO'")
+            }
+        }
+
         fun getInstance(context: Context): BrowserDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -420,7 +448,7 @@ abstract class BrowserDatabase : RoomDatabase() {
                     BrowserDatabase::class.java,
                     "akash_desktop_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -49,6 +49,9 @@ fun SiteControlsBottomSheet(
     siteDesktopModeOverride: String = "AUTO",
     siteJavaScriptOverride: String = "AUTO",
     siteLoadImagesOverride: String = "AUTO",
+    sitePopupsOverride: String = "AUTO",
+    siteSoundOverride: String = "AUTO",
+    siteAutoDownloadsOverride: String = "AUTO",
     tabStats: TabAdBlockStats,
     onToggleSiteAdBlock: (Boolean) -> Unit,
     onSelectSiteThemeOverride: (String) -> Unit,
@@ -56,6 +59,10 @@ fun SiteControlsBottomSheet(
     onSelectSiteDesktopOverride: (String) -> Unit = {},
     onSelectSiteJsOverride: (String) -> Unit = {},
     onSelectSiteImagesOverride: (String) -> Unit = {},
+    onSelectSitePopupsOverride: (String) -> Unit = {},
+    onSelectSiteSoundOverride: (String) -> Unit = {},
+    onSelectSiteAutoDownloadsOverride: (String) -> Unit = {},
+    onOpenSitePermissions: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -229,6 +236,84 @@ fun SiteControlsBottomSheet(
                     }
                 }
 
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Pop-ups & Redirects", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = sitePopupsOverride == "AUTO",
+                            onClick = { onSelectSitePopupsOverride("AUTO") },
+                            label = { Text("Default") },
+                            modifier = Modifier.testTag("site_popups_auto")
+                        )
+                        FilterChip(
+                            selected = sitePopupsOverride == "ALLOW",
+                            onClick = { onSelectSitePopupsOverride("ALLOW") },
+                            label = { Text("Allow") },
+                            modifier = Modifier.testTag("site_popups_allow")
+                        )
+                        FilterChip(
+                            selected = sitePopupsOverride == "BLOCK",
+                            onClick = { onSelectSitePopupsOverride("BLOCK") },
+                            label = { Text("Block") },
+                            modifier = Modifier.testTag("site_popups_block")
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Sound for This Site", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = siteSoundOverride == "AUTO",
+                            onClick = { onSelectSiteSoundOverride("AUTO") },
+                            label = { Text("Default") },
+                            modifier = Modifier.testTag("site_sound_auto")
+                        )
+                        FilterChip(
+                            selected = siteSoundOverride == "ALLOW",
+                            onClick = { onSelectSiteSoundOverride("ALLOW") },
+                            label = { Text("Allow") },
+                            modifier = Modifier.testTag("site_sound_allow")
+                        )
+                        FilterChip(
+                            selected = siteSoundOverride == "BLOCK",
+                            onClick = { onSelectSiteSoundOverride("BLOCK") },
+                            label = { Text("Mute") },
+                            modifier = Modifier.testTag("site_sound_block")
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Automatic Downloads", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = siteAutoDownloadsOverride == "AUTO",
+                            onClick = { onSelectSiteAutoDownloadsOverride("AUTO") },
+                            label = { Text("Default") },
+                            modifier = Modifier.testTag("site_autodownload_auto")
+                        )
+                        FilterChip(
+                            selected = siteAutoDownloadsOverride == "ASK",
+                            onClick = { onSelectSiteAutoDownloadsOverride("ASK") },
+                            label = { Text("Ask") },
+                            modifier = Modifier.testTag("site_autodownload_ask")
+                        )
+                        FilterChip(
+                            selected = siteAutoDownloadsOverride == "ALLOW",
+                            onClick = { onSelectSiteAutoDownloadsOverride("ALLOW") },
+                            label = { Text("Allow") },
+                            modifier = Modifier.testTag("site_autodownload_allow")
+                        )
+                        FilterChip(
+                            selected = siteAutoDownloadsOverride == "BLOCK",
+                            onClick = { onSelectSiteAutoDownloadsOverride("BLOCK") },
+                            label = { Text("Block") },
+                            modifier = Modifier.testTag("site_autodownload_block")
+                        )
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -303,6 +388,20 @@ fun SiteControlsBottomSheet(
                         }
                     }
                 }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onOpenSitePermissions()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("site_controls_all_permissions_button")
+            ) {
+                Icon(AppIcons.Security(), contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("All Site Settings & Permissions")
             }
 
             OutlinedButton(

@@ -17,6 +17,8 @@ import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.HomepageBackground
 import com.akash.desktopbrowser.model.SearchEngine
+import com.akash.desktopbrowser.model.SitePermissionPolicy
+import com.akash.desktopbrowser.model.WallpaperScale
 import com.akash.desktopbrowser.model.WebsiteDarkMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -77,6 +79,7 @@ class BrowserSettingsDataStore(context: Context) {
                 showRecentlyVisited = prefs[KEY_SHOW_RECENTS] ?: true,
                 homepageBackground = HomepageBackground.fromId(prefs[KEY_HOMEPAGE_BG]),
                 customBackgroundUrl = prefs[KEY_CUSTOM_BG_URL] ?: "",
+                wallpaperScale = WallpaperScale.fromId(prefs[KEY_WALLPAPER_SCALE]),
                 toolbarShowHome = prefs[KEY_TOOLBAR_SHOW_HOME] ?: true,
                 toolbarShowBookmarks = prefs[KEY_TOOLBAR_SHOW_BOOKMARKS] ?: true,
                 toolbarShowDownloads = prefs[KEY_TOOLBAR_SHOW_DOWNLOADS] ?: true,
@@ -84,7 +87,17 @@ class BrowserSettingsDataStore(context: Context) {
                 toolbarShowShield = prefs[KEY_TOOLBAR_SHOW_SHIELD] ?: true,
                 gestureSwipeNavEnabled = prefs[KEY_GESTURE_SWIPE_NAV] ?: true,
                 gestureSwipeTabSwitchEnabled = prefs[KEY_GESTURE_SWIPE_TABS] ?: true,
-                gesturePullToRefreshEnabled = prefs[KEY_GESTURE_PULL_REFRESH] ?: true
+                gesturePullToRefreshEnabled = prefs[KEY_GESTURE_PULL_REFRESH] ?: true,
+                downloadOverWifiOnly = prefs[KEY_DOWNLOAD_WIFI_ONLY] ?: false,
+                askBeforeDownloading = prefs[KEY_ASK_BEFORE_DOWNLOAD] ?: false,
+                downloadNotificationsEnabled = prefs[KEY_DOWNLOAD_NOTIFS] ?: true,
+                preferredLanguageCode = prefs[KEY_PREFERRED_LANG] ?: "en",
+                soundEnabledGlobally = prefs[KEY_SOUND_ENABLED] ?: true,
+                automaticDownloadsPolicy = SitePermissionPolicy.fromId(prefs[KEY_AUTO_DOWNLOAD_POLICY]),
+                locationPermissionPolicy = SitePermissionPolicy.fromId(prefs[KEY_LOCATION_POLICY]),
+                cameraPermissionPolicy = SitePermissionPolicy.fromId(prefs[KEY_CAMERA_POLICY]),
+                microphonePermissionPolicy = SitePermissionPolicy.fromId(prefs[KEY_MICROPHONE_POLICY]),
+                protectedContentPolicy = SitePermissionPolicy.fromId(prefs[KEY_PROTECTED_CONTENT_POLICY])
             )
         }
 
@@ -130,6 +143,7 @@ class BrowserSettingsDataStore(context: Context) {
             prefs[KEY_SHOW_RECENTS] = settings.showRecentlyVisited
             prefs[KEY_HOMEPAGE_BG] = settings.homepageBackground.id
             prefs[KEY_CUSTOM_BG_URL] = settings.customBackgroundUrl
+            prefs[KEY_WALLPAPER_SCALE] = settings.wallpaperScale.id
             prefs[KEY_TOOLBAR_SHOW_HOME] = settings.toolbarShowHome
             prefs[KEY_TOOLBAR_SHOW_BOOKMARKS] = settings.toolbarShowBookmarks
             prefs[KEY_TOOLBAR_SHOW_DOWNLOADS] = settings.toolbarShowDownloads
@@ -138,6 +152,16 @@ class BrowserSettingsDataStore(context: Context) {
             prefs[KEY_GESTURE_SWIPE_NAV] = settings.gestureSwipeNavEnabled
             prefs[KEY_GESTURE_SWIPE_TABS] = settings.gestureSwipeTabSwitchEnabled
             prefs[KEY_GESTURE_PULL_REFRESH] = settings.gesturePullToRefreshEnabled
+            prefs[KEY_DOWNLOAD_WIFI_ONLY] = settings.downloadOverWifiOnly
+            prefs[KEY_ASK_BEFORE_DOWNLOAD] = settings.askBeforeDownloading
+            prefs[KEY_DOWNLOAD_NOTIFS] = settings.downloadNotificationsEnabled
+            prefs[KEY_PREFERRED_LANG] = settings.preferredLanguageCode
+            prefs[KEY_SOUND_ENABLED] = settings.soundEnabledGlobally
+            prefs[KEY_AUTO_DOWNLOAD_POLICY] = settings.automaticDownloadsPolicy.id
+            prefs[KEY_LOCATION_POLICY] = settings.locationPermissionPolicy.id
+            prefs[KEY_CAMERA_POLICY] = settings.cameraPermissionPolicy.id
+            prefs[KEY_MICROPHONE_POLICY] = settings.microphonePermissionPolicy.id
+            prefs[KEY_PROTECTED_CONTENT_POLICY] = settings.protectedContentPolicy.id
         }
     }
 
@@ -185,6 +209,7 @@ class BrowserSettingsDataStore(context: Context) {
         private val KEY_SHOW_RECENTS = booleanPreferencesKey("show_recently_visited")
         private val KEY_HOMEPAGE_BG = stringPreferencesKey("homepage_bg")
         private val KEY_CUSTOM_BG_URL = stringPreferencesKey("custom_bg_url")
+        private val KEY_WALLPAPER_SCALE = stringPreferencesKey("wallpaper_scale")
         private val KEY_TOOLBAR_SHOW_HOME = booleanPreferencesKey("toolbar_show_home")
         private val KEY_TOOLBAR_SHOW_BOOKMARKS = booleanPreferencesKey("toolbar_show_bookmarks")
         private val KEY_TOOLBAR_SHOW_DOWNLOADS = booleanPreferencesKey("toolbar_show_downloads")
@@ -193,6 +218,16 @@ class BrowserSettingsDataStore(context: Context) {
         private val KEY_GESTURE_SWIPE_NAV = booleanPreferencesKey("gesture_swipe_nav")
         private val KEY_GESTURE_SWIPE_TABS = booleanPreferencesKey("gesture_swipe_tabs")
         private val KEY_GESTURE_PULL_REFRESH = booleanPreferencesKey("gesture_pull_refresh")
+        private val KEY_DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
+        private val KEY_ASK_BEFORE_DOWNLOAD = booleanPreferencesKey("ask_before_download")
+        private val KEY_DOWNLOAD_NOTIFS = booleanPreferencesKey("download_notifications_enabled")
+        private val KEY_PREFERRED_LANG = stringPreferencesKey("preferred_language_code")
+        private val KEY_SOUND_ENABLED = booleanPreferencesKey("sound_enabled_globally")
+        private val KEY_AUTO_DOWNLOAD_POLICY = stringPreferencesKey("auto_download_policy")
+        private val KEY_LOCATION_POLICY = stringPreferencesKey("location_permission_policy")
+        private val KEY_CAMERA_POLICY = stringPreferencesKey("camera_permission_policy")
+        private val KEY_MICROPHONE_POLICY = stringPreferencesKey("microphone_permission_policy")
+        private val KEY_PROTECTED_CONTENT_POLICY = stringPreferencesKey("protected_content_policy")
 
         private fun defaultSoftwareRenderingForEnvironment(): Boolean {
             val hardware = Build.HARDWARE.orEmpty().lowercase()

@@ -46,15 +46,163 @@ enum class DownloadState(val label: String) {
 
 data class DownloadItem(
     val id: String = UUID.randomUUID().toString(),
-    val downloadManagerId: Long,
+    val downloadManagerId: Long = -1L,
     val fileName: String,
     val url: String,
     val mimeType: String,
     val bytesDownloaded: Long = 0L,
     val totalBytes: Long = -1L,
+    val speedBytesPerSec: Long = 0L,
     val state: DownloadState = DownloadState.PENDING,
+    val localUri: String = "",
+    val failureReason: String = "",
+    val sourceHost: String = "",
+    val supportsPauseResume: Boolean = true,
     val timestamp: Long = System.currentTimeMillis()
 )
+
+data class ScreenshotItem(
+    val uriString: String,
+    val displayName: String,
+    val sizeBytes: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+    val isFullPage: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+enum class SitePermissionPolicy(val id: String, val label: String) {
+    ASK("ASK", "Ask first"),
+    ALLOW("ALLOW", "Allow"),
+    BLOCK("BLOCK", "Block");
+
+    companion object {
+        fun fromId(id: String?): SitePermissionPolicy =
+            entries.firstOrNull { it.id == id } ?: ASK
+    }
+}
+
+enum class SiteSettingCategory(
+    val key: String,
+    val title: String,
+    val supportsAsk: Boolean,
+    val defaultPolicy: SitePermissionPolicy,
+    val supportedInWebView: Boolean,
+    val description: String
+) {
+    LOCATION(
+        key = "LOCATION",
+        title = "Location",
+        supportsAsk = true,
+        defaultPolicy = SitePermissionPolicy.ASK,
+        supportedInWebView = true,
+        description = "Share precise device location when requested by websites"
+    ),
+    CAMERA(
+        key = "CAMERA",
+        title = "Camera",
+        supportsAsk = true,
+        defaultPolicy = SitePermissionPolicy.ASK,
+        supportedInWebView = true,
+        description = "Allow websites to capture video via device camera"
+    ),
+    MICROPHONE(
+        key = "MICROPHONE",
+        title = "Microphone",
+        supportsAsk = true,
+        defaultPolicy = SitePermissionPolicy.ASK,
+        supportedInWebView = true,
+        description = "Allow websites to record audio via microphone"
+    ),
+    NOTIFICATIONS(
+        key = "NOTIFICATIONS",
+        title = "Notifications",
+        supportsAsk = true,
+        defaultPolicy = SitePermissionPolicy.ASK,
+        supportedInWebView = false,
+        description = "Web Push notifications are not natively supported by Android WebView; browser & download notifications use Android notification settings"
+    ),
+    JAVASCRIPT(
+        key = "JAVASCRIPT",
+        title = "JavaScript",
+        supportsAsk = false,
+        defaultPolicy = SitePermissionPolicy.ALLOW,
+        supportedInWebView = true,
+        description = "Run interactive scripts and web applications"
+    ),
+    POPUPS_REDIRECTS(
+        key = "POPUPS_REDIRECTS",
+        title = "Pop-ups and Redirects",
+        supportsAsk = false,
+        defaultPolicy = SitePermissionPolicy.BLOCK,
+        supportedInWebView = true,
+        description = "Prevent unsolicited pop-up windows and forced redirects"
+    ),
+    BACKGROUND_SYNC(
+        key = "BACKGROUND_SYNC",
+        title = "Background Sync",
+        supportsAsk = false,
+        defaultPolicy = SitePermissionPolicy.BLOCK,
+        supportedInWebView = false,
+        description = "Background Sync API is not exposed by Android WebView"
+    ),
+    AUTOMATIC_DOWNLOADS(
+        key = "AUTOMATIC_DOWNLOADS",
+        title = "Automatic Downloads",
+        supportsAsk = true,
+        defaultPolicy = SitePermissionPolicy.ASK,
+        supportedInWebView = true,
+        description = "Control websites starting downloads automatically"
+    ),
+    SOUND(
+        key = "SOUND",
+        title = "Sound",
+        supportsAsk = false,
+        defaultPolicy = SitePermissionPolicy.ALLOW,
+        supportedInWebView = true,
+        description = "Mute or allow audio playback from websites"
+    ),
+    IMAGES(
+        key = "IMAGES",
+        title = "Images",
+        supportsAsk = false,
+        defaultPolicy = SitePermissionPolicy.ALLOW,
+        supportedInWebView = true,
+        description = "Load or block images on webpages"
+    ),
+    CLIPBOARD(
+        key = "CLIPBOARD",
+        title = "Clipboard",
+        supportsAsk = true,
+        defaultPolicy = SitePermissionPolicy.ASK,
+        supportedInWebView = false,
+        description = "Background clipboard read access is restricted by Android WebView"
+    ),
+    MOTION_SENSORS(
+        key = "MOTION_SENSORS",
+        title = "Motion Sensors",
+        supportsAsk = false,
+        defaultPolicy = SitePermissionPolicy.BLOCK,
+        supportedInWebView = false,
+        description = "Per-origin Motion Sensor callbacks are not exposed by Android WebView"
+    ),
+    USB_DEVICES(
+        key = "USB_DEVICES",
+        title = "USB Devices",
+        supportsAsk = false,
+        defaultPolicy = SitePermissionPolicy.BLOCK,
+        supportedInWebView = false,
+        description = "WebUSB is unsupported in Android WebView"
+    ),
+    PROTECTED_CONTENT(
+        key = "PROTECTED_CONTENT",
+        title = "Protected Content",
+        supportsAsk = true,
+        defaultPolicy = SitePermissionPolicy.ASK,
+        supportedInWebView = true,
+        description = "Allow protected media identifiers for DRM playback"
+    )
+}
 
 data class ShortcutItem(
     val id: String = UUID.randomUUID().toString(),

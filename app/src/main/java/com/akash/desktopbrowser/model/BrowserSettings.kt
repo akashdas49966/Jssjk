@@ -32,6 +32,17 @@ enum class AddressBarPosition(val id: String, val label: String) {
     }
 }
 
+enum class WallpaperScale(val id: String, val label: String) {
+    COVER("cover", "Cover"),
+    CONTAIN("contain", "Contain"),
+    CENTER("center", "Center");
+
+    companion object {
+        fun fromId(id: String?): WallpaperScale =
+            entries.firstOrNull { it.id == id } ?: COVER
+    }
+}
+
 data class BrowserSettings(
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val customSearchUrlTemplate: String = "",
@@ -70,6 +81,7 @@ data class BrowserSettings(
     val showRecentlyVisited: Boolean = true,
     val homepageBackground: HomepageBackground = HomepageBackground.CLEAN_WHITE,
     val customBackgroundUrl: String = "",
+    val wallpaperScale: WallpaperScale = WallpaperScale.COVER,
     val toolbarShowHome: Boolean = true,
     val toolbarShowBookmarks: Boolean = true,
     val toolbarShowDownloads: Boolean = true,
@@ -78,5 +90,15 @@ data class BrowserSettings(
     val gestureSwipeNavEnabled: Boolean = true,
     val gestureSwipeTabSwitchEnabled: Boolean = true,
     val gesturePullToRefreshEnabled: Boolean = true,
-    val downloadLocationLabel: String = "Internal Storage / Downloads (System Downloads)"
+    val downloadLocationLabel: String = "Internal Storage / Downloads / AKASH Browser",
+    val downloadOverWifiOnly: Boolean = false,
+    val askBeforeDownloading: Boolean = false,
+    val downloadNotificationsEnabled: Boolean = true,
+    val preferredLanguageCode: String = "en",
+    val soundEnabledGlobally: Boolean = true,
+    val automaticDownloadsPolicy: SitePermissionPolicy = SitePermissionPolicy.ASK,
+    val locationPermissionPolicy: SitePermissionPolicy = SitePermissionPolicy.ASK,
+    val cameraPermissionPolicy: SitePermissionPolicy = SitePermissionPolicy.ASK,
+    val microphonePermissionPolicy: SitePermissionPolicy = SitePermissionPolicy.ASK,
+    val protectedContentPolicy: SitePermissionPolicy = SitePermissionPolicy.ASK
 )
