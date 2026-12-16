@@ -57,6 +57,7 @@ import com.akash.desktopbrowser.security.SecurityUtils
 import com.akash.desktopbrowser.ui.screens.BrowserScreen
 import com.akash.desktopbrowser.viewmodel.BrowserModal
 import com.akash.desktopbrowser.viewmodel.BrowserViewModel
+import com.akash.desktopbrowser.viewmodel.SitePermissionLifecycleHelper
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -70,7 +71,13 @@ class MainActivity : FragmentActivity() {
     private var isVideoFullscreen = false
     private var isInPictureInPictureState by mutableStateOf(false)
 
-    private var pendingRuntimePermissionResult: ((Boolean) -> Unit)? = null
+    private data class RuntimePermRequest(
+        val permissions: List<String>,
+        val onResult: (Boolean) -> Unit
+    )
+
+    private val runtimePermissionQueue = ArrayDeque<RuntimePermRequest>()
+    private var activeRuntimePermission: RuntimePermRequest? = null
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -118,11 +125,41 @@ class MainActivity : FragmentActivity() {
     private val runtimePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
+        val active = activeRuntimePermission
+        activeRuntimePermission = null
+
+        if (grants.isEmpty()) {
+            active?.onResult?.invoke(false)
+            dispatchNextRuntimePermission()
+            return@registerForActivityResult
+        }
+
+        val overallGranted = SitePermissionLifecycleHelper.evaluateRuntimePermissionsResult(
+            requestedPermissions = active?.permissions.orEmpty(),
+            grantResults = grants,
+            alreadyGrantedLookup = { perm ->
+                ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+            }
+        )
+
+        val locationGranted = SitePermissionLifecycleHelper.isLocationSatisfied(
+            hasFine = grants[android.Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED,
+            hasCoarse = grants[android.Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+                ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        )
+
         val deniedPermLabels = mutableListOf<String>()
         val permanentlyDenied = viewModel.permanentlyDeniedPermissions.value.toMutableSet()
         grants.forEach { (perm, granted) ->
-            if (granted) {
+            val isLocPerm = perm == android.Manifest.permission.ACCESS_FINE_LOCATION ||
+                perm == android.Manifest.permission.ACCESS_COARSE_LOCATION
+            if (granted || (isLocPerm && locationGranted)) {
                 permanentlyDenied.remove(perm)
+                if (isLocPerm) {
+                    permanentlyDenied.remove(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    permanentlyDenied.remove(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                }
             } else if (!ActivityCompat.shouldShowRequestPermissionRationale(this, perm)) {
                 permanentlyDenied.add(perm)
                 if (perm != android.Manifest.permission.POST_NOTIFICATIONS) {
@@ -130,7 +167,8 @@ class MainActivity : FragmentActivity() {
                         when (perm) {
                             android.Manifest.permission.CAMERA -> "Camera"
                             android.Manifest.permission.RECORD_AUDIO -> "Microphone"
-                            android.Manifest.permission.ACCESS_FINE_LOCATION -> "Location"
+                            android.Manifest.permission.ACCESS_FINE_LOCATION,
+                            android.Manifest.permission.ACCESS_COARSE_LOCATION -> "Location"
                             else -> perm.substringAfterLast('.')
                         }
                     )
@@ -141,9 +179,8 @@ class MainActivity : FragmentActivity() {
         if (deniedPermLabels.isNotEmpty()) {
             viewModel.promptPermanentPermissionSettings(deniedPermLabels.distinct().joinToString(" & "))
         }
-        val allGranted = grants.values.isNotEmpty() && grants.values.all { it }
-        pendingRuntimePermissionResult?.invoke(allGranted)
-        pendingRuntimePermissionResult = null
+        active?.onResult?.invoke(overallGranted)
+        dispatchNextRuntimePermission()
     }
 
     private val roleRequestLauncher = registerForActivityResult(
@@ -253,16 +290,8 @@ class MainActivity : FragmentActivity() {
         }
 
         viewModel.onRequestAndroidPermissions = { permissions, onResult ->
-            val missing = permissions.filter { perm ->
-                ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED
-            }
-            if (missing.isEmpty()) {
-                onResult(true)
-            } else {
-                pendingRuntimePermissionResult?.invoke(false)
-                pendingRuntimePermissionResult = onResult
-                runtimePermissionsLauncher.launch(missing.toTypedArray())
-            }
+            runtimePermissionQueue.addLast(RuntimePermRequest(permissions, onResult))
+            dispatchNextRuntimePermission()
         }
 
         viewModel.onRequestBiometricUnlock = { title, subtitle, onResult ->
@@ -348,8 +377,66 @@ class MainActivity : FragmentActivity() {
         handleExternalIntent(intent)
     }
 
+    private fun dispatchNextRuntimePermission() {
+        if (activeRuntimePermission != null) return
+        while (runtimePermissionQueue.isNotEmpty()) {
+            val next = runtimePermissionQueue.removeFirst()
+            val locationRequested = next.permissions.any {
+                it == android.Manifest.permission.ACCESS_FINE_LOCATION ||
+                    it == android.Manifest.permission.ACCESS_COARSE_LOCATION
+            }
+            val hasFine = ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasCoarse = ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            val locationSatisfied = !locationRequested || SitePermissionLifecycleHelper.isLocationSatisfied(
+                hasFine = hasFine,
+                hasCoarse = hasCoarse
+            )
+            val missingNonLocation = next.permissions.filter { perm ->
+                perm != android.Manifest.permission.ACCESS_FINE_LOCATION &&
+                    perm != android.Manifest.permission.ACCESS_COARSE_LOCATION &&
+                    ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED
+            }
+            val missing = buildList {
+                addAll(missingNonLocation)
+                if (!locationSatisfied) {
+                    if (!hasFine) add(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    if (!hasCoarse) add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                }
+            }.distinct()
+
+            if (missing.isEmpty()) {
+                next.onResult(true)
+            } else {
+                activeRuntimePermission = next
+                runCatching {
+                    runtimePermissionsLauncher.launch(missing.toTypedArray())
+                }.onFailure {
+                    activeRuntimePermission = null
+                    next.onResult(false)
+                }
+                return
+            }
+        }
+    }
+
     override fun onDestroy() {
+        if (isVideoFullscreen) {
+            exitVideoFullscreen()
+        }
         if (isFinishing) {
+            runCatching { viewModel.pendingFileChooserCallback?.onReceiveValue(null) }
+            viewModel.pendingFileChooserCallback = null
+            activeRuntimePermission?.onResult?.invoke(false)
+            activeRuntimePermission = null
+            while (runtimePermissionQueue.isNotEmpty()) {
+                runtimePermissionQueue.removeFirst().onResult(false)
+            }
             viewModel.performClearOnExitIfEnabled()
         }
         runCatching { unregisterReceiver(pipActionReceiver) }

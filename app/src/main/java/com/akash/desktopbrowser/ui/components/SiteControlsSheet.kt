@@ -52,6 +52,7 @@ fun SiteControlsBottomSheet(
     sitePopupsOverride: String = "AUTO",
     siteSoundOverride: String = "AUTO",
     siteAutoDownloadsOverride: String = "AUTO",
+    siteThirdPartyCookiesOverride: String = "AUTO",
     tabStats: TabAdBlockStats,
     onToggleSiteAdBlock: (Boolean) -> Unit,
     onSelectSiteThemeOverride: (String) -> Unit,
@@ -62,6 +63,7 @@ fun SiteControlsBottomSheet(
     onSelectSitePopupsOverride: (String) -> Unit = {},
     onSelectSiteSoundOverride: (String) -> Unit = {},
     onSelectSiteAutoDownloadsOverride: (String) -> Unit = {},
+    onSelectSiteThirdPartyCookiesOverride: (String) -> Unit = {},
     onOpenSitePermissions: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit
@@ -211,6 +213,30 @@ fun SiteControlsBottomSheet(
                             selected = siteJavaScriptOverride == "BLOCK",
                             onClick = { onSelectSiteJsOverride("BLOCK") },
                             label = { Text("Block") }
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Third-Party Cookies for This Site", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = siteThirdPartyCookiesOverride == "AUTO",
+                            onClick = { onSelectSiteThirdPartyCookiesOverride("AUTO") },
+                            label = { Text("Default") },
+                            modifier = Modifier.testTag("site_3pcookies_auto")
+                        )
+                        FilterChip(
+                            selected = siteThirdPartyCookiesOverride == "ALLOW",
+                            onClick = { onSelectSiteThirdPartyCookiesOverride("ALLOW") },
+                            label = { Text("Allow") },
+                            modifier = Modifier.testTag("site_3pcookies_allow")
+                        )
+                        FilterChip(
+                            selected = siteThirdPartyCookiesOverride == "BLOCK",
+                            onClick = { onSelectSiteThirdPartyCookiesOverride("BLOCK") },
+                            label = { Text("Block") },
+                            modifier = Modifier.testTag("site_3pcookies_block")
                         )
                     }
                 }

@@ -296,6 +296,7 @@ fun BrowserScreen(
     val sitePopupsOverride = currentSiteControl?.popupsOverride ?: "AUTO"
     val siteSoundOverride = currentSiteControl?.soundOverride ?: "AUTO"
     val siteAutoDownloadsOverride = currentSiteControl?.autoDownloadsOverride ?: "AUTO"
+    val siteThirdPartyCookiesOverride = currentSiteControl?.thirdPartyCookiesOverride ?: "AUTO"
     val effectiveAdBlockOnSite = settings.adBlockEnabled && siteAdBlockEnabled
     val currentTabStats = activeTab?.id?.let { adBlockTabStats[it] } ?: TabAdBlockStats()
 
@@ -885,9 +886,13 @@ fun BrowserScreen(
                             onSetSitePopupsOverride = viewModel::setSitePopupsOverride,
                             onSetSiteSoundOverride = viewModel::setSiteSoundOverride,
                             onSetSiteAutoDownloadsOverride = viewModel::setSiteAutoDownloadsOverride,
+                            onSetSiteThirdPartyCookiesOverride = viewModel::setSiteThirdPartyCookiesOverride,
                             onSetSiteDarkOverride = viewModel::setSiteDarkModeOverride,
                             onSetSiteDesktopOverride = viewModel::setSiteDesktopModeOverride,
                             onSetSiteInsecureOverride = viewModel::setSiteAllowInsecureContent,
+                            onClearSiteCookies = viewModel::clearCookiesForSite,
+                            onClearSiteData = viewModel::clearSiteDataForSite,
+                            onClearBrowserCache = viewModel::clearBrowserCacheOnly,
                             onResetSite = viewModel::resetSiteSettingsAndPermissions,
                             onClearAllPermissions = viewModel::clearAllSitePermissions,
                             onOpenAppSystemSettings = onOpenAppSystemSettings,
@@ -914,6 +919,7 @@ fun BrowserScreen(
                     sitePopupsOverride = sitePopupsOverride,
                     siteSoundOverride = siteSoundOverride,
                     siteAutoDownloadsOverride = siteAutoDownloadsOverride,
+                    siteThirdPartyCookiesOverride = siteThirdPartyCookiesOverride,
                     tabStats = currentTabStats,
                     onToggleSiteAdBlock = { enabled ->
                         if (currentHost.isNotBlank()) {
@@ -958,6 +964,11 @@ fun BrowserScreen(
                     onSelectSiteAutoDownloadsOverride = { mode ->
                         if (currentHost.isNotBlank()) {
                             viewModel.setSiteAutoDownloadsOverride(currentHost, mode)
+                        }
+                    },
+                    onSelectSiteThirdPartyCookiesOverride = { mode ->
+                        if (currentHost.isNotBlank()) {
+                            viewModel.setSiteThirdPartyCookiesOverride(currentHost, mode)
                         }
                     },
                     onOpenSitePermissions = { viewModel.openModal(BrowserModal.SITE_PERMISSIONS) },

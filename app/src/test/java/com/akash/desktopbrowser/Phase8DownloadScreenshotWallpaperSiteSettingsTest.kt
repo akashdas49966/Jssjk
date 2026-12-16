@@ -228,7 +228,8 @@ class Phase8DownloadScreenshotWallpaperSiteSettingsTest {
                 BrowserDatabase.MIGRATION_2_3,
                 BrowserDatabase.MIGRATION_3_4,
                 BrowserDatabase.MIGRATION_4_5,
-                BrowserDatabase.MIGRATION_5_6
+                BrowserDatabase.MIGRATION_5_6,
+                BrowserDatabase.MIGRATION_6_7
             )
             .allowMainThreadQueries()
             .build()
@@ -246,6 +247,7 @@ class Phase8DownloadScreenshotWallpaperSiteSettingsTest {
                 assertEquals("AUTO", controls.first().popupsOverride)
                 assertEquals("AUTO", controls.first().soundOverride)
                 assertEquals("AUTO", controls.first().autoDownloadsOverride)
+                assertEquals("AUTO", controls.first().thirdPartyCookiesOverride)
 
                 migratedDb.browserDao().upsertSitePermission(
                     SitePermissionEntity(host = "example.com", permission = "CAMERA", granted = true, updatedAt = 100L)

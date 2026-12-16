@@ -496,6 +496,12 @@ class BrowserRepository(context: Context) {
         }
     }
 
+    suspend fun setSiteThirdPartyCookiesOverride(host: String, mode: String) {
+        updateSiteControl(host) { cur ->
+            (cur ?: SiteControlEntity(host)).copy(thirdPartyCookiesOverride = mode)
+        }
+    }
+
     suspend fun resetSiteSettingsAndPermissions(host: String) = withContext(Dispatchers.IO) {
         val clean = host.lowercase().trim()
         if (clean.isBlank()) return@withContext

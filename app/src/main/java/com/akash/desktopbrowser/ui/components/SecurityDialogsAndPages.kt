@@ -436,7 +436,8 @@ fun SitePermissionPromptDialog(
         when (p) {
             "CAMERA" -> "Camera"
             "MICROPHONE" -> "Microphone"
-            "LOCATION" -> "Precise Location"
+            "LOCATION" -> "Location (Precise or Approximate)"
+            "PROTECTED_CONTENT" -> "Protected Media (DRM)"
             "NOTIFICATIONS" -> "Notifications"
             else -> p
         }

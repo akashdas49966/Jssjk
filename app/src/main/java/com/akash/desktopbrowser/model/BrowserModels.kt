@@ -130,6 +130,14 @@ enum class SiteSettingCategory(
         supportedInWebView = true,
         description = "Run interactive scripts and web applications"
     ),
+    THIRD_PARTY_COOKIES(
+        key = "THIRD_PARTY_COOKIES",
+        title = "Third-Party Cookies",
+        supportsAsk = false,
+        defaultPolicy = SitePermissionPolicy.BLOCK,
+        supportedInWebView = true,
+        description = "Allow or block third-party cookies per website (master cookie toggle applies globally in Android WebView)"
+    ),
     POPUPS_REDIRECTS(
         key = "POPUPS_REDIRECTS",
         title = "Pop-ups and Redirects",

@@ -45,10 +45,12 @@ import com.akash.desktopbrowser.model.BrowserSettings
 import com.akash.desktopbrowser.model.BrowserTab
 import com.akash.desktopbrowser.model.LinkContextTarget
 import com.akash.desktopbrowser.model.NetworkErrorKind
+import com.akash.desktopbrowser.model.SitePermissionPolicy
 import com.akash.desktopbrowser.model.UserscriptItem
 import com.akash.desktopbrowser.model.WebsiteDarkMode
 import com.akash.desktopbrowser.security.SecurityUtils
 import com.akash.desktopbrowser.security.UrlNavigationPolicy
+import com.akash.desktopbrowser.viewmodel.SitePermissionLifecycleHelper
 import com.example.BuildConfig
 import org.json.JSONObject
 import java.io.File
@@ -76,7 +78,10 @@ interface WebEngineCallbacks {
     fun onConfirmExternalScheme(tabId: String, scheme: String, url: String)
     fun onNavigationBlocked(tabId: String, reason: String)
     fun onSitePermissionRequest(tabId: String, originHost: String, permissions: List<String>, request: PermissionRequest)
+    fun onSitePermissionCanceled(tabId: String, request: PermissionRequest)
     fun onGeolocationPermissionRequest(tabId: String, origin: String, originHost: String, callback: GeolocationPermissions.Callback)
+    fun onGeolocationPermissionCanceled(tabId: String)
+    fun onWebViewPermissionContextCleared(tabId: String)
     fun onRendererTerminated(tabId: String, didCrash: Boolean)
     fun onRendererResponsiveStateChanged(tabId: String, isUnresponsive: Boolean)
     fun onDownloadRequested(
@@ -123,9 +128,11 @@ class BrowserWebViewPool(
     // Security state (session-only for SSL bypass or temporary HTTP fallback)
     private val sessionAllowedHttpHosts = ConcurrentHashMap.newKeySet<String>()
     private val pendingHttpsUpgrades = ConcurrentHashMap<String, Pair<String, String>>() // tabId -> (httpsUrl, httpUrl)
+    private val pendingInitialHttpUrls = ConcurrentHashMap<String, String>() // tabId -> raw pre-upgrade URL
     private val sessionSslAllowedTabHosts = ConcurrentHashMap.newKeySet<String>() // "$tabId::$host"
     private val pendingSslHandlers = ConcurrentHashMap<String, Pair<SslErrorHandler, String>>()
     private val pendingSafeBrowsingCallbacks = ConcurrentHashMap<String, SafeBrowsingResponseCompat>()
+    private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private val savedPagesDir: File by lazy {
         File(context.filesDir, "saved_pages").apply { if (!exists()) mkdirs() }
@@ -169,6 +176,12 @@ class BrowserWebViewPool(
     private var siteSoundOverrides: Map<String, String> = emptyMap()
 
     @Volatile
+    private var siteThirdPartyCookieOverrides: Map<String, String> = emptyMap()
+
+    @Volatile
+    private var siteLocationAllowedOverrides: Map<String, Boolean> = emptyMap()
+
+    @Volatile
     private var activeUserscripts: List<UserscriptItem> = emptyList()
 
     @Volatile
@@ -181,11 +194,13 @@ class BrowserWebViewPool(
     }
 
     fun warmUpWebViewAsync() {
-        if (startupWarmedUp) return
+        if (startupWarmedUp || ioExecutor.isShutdown) return
         startupWarmedUp = true
-        Executors.newSingleThreadExecutor().execute {
-            runCatching {
-                WebViewCompat.getCurrentWebViewPackage(context)
+        runCatching {
+            ioExecutor.execute {
+                runCatching {
+                    WebViewCompat.getCurrentWebViewPackage(context)
+                }
             }
         }
     }
@@ -200,6 +215,8 @@ class BrowserWebViewPool(
         siteDesktopMap: Map<String, String> = emptyMap(),
         sitePopupMap: Map<String, String> = emptyMap(),
         siteSoundMap: Map<String, String> = emptyMap(),
+        siteThirdPartyCookieMap: Map<String, String> = emptyMap(),
+        siteLocationAllowedMap: Map<String, Boolean> = emptyMap(),
         userscripts: List<UserscriptItem> = activeUserscripts
     ) {
         currentSettings = settings
@@ -211,11 +228,21 @@ class BrowserWebViewPool(
         siteDesktopOverrides = siteDesktopMap
         sitePopupOverrides = sitePopupMap
         siteSoundOverrides = siteSoundMap
+        siteThirdPartyCookieOverrides = siteThirdPartyCookieMap
+        siteLocationAllowedOverrides = siteLocationAllowedMap
         activeUserscripts = userscripts
         liveViews.forEach { (tabId, webView) ->
             tabMeta[tabId]?.let { tab ->
                 applySettings(webView, tab, settings)
             }
+        }
+    }
+
+    fun registerPendingNavigationUrl(tabId: String, rawUrl: String) {
+        if (rawUrl.isNotBlank() && rawUrl != BrowserConstants.HOME_URL) {
+            pendingInitialHttpUrls[tabId] = rawUrl
+        } else {
+            pendingInitialHttpUrls.remove(tabId)
         }
     }
 
@@ -252,10 +279,14 @@ class BrowserWebViewPool(
         liveViews[tab.id] = webView
 
         val saved = savedStates.remove(tab.id)
+        val pendingInitial = pendingInitialHttpUrls.remove(tab.id)
         if (saved != null) {
             webView.restoreState(saved)
-        } else if (tab.url != BrowserConstants.HOME_URL && tab.url.isNotBlank()) {
-            loadTabUrl(webView, tab.id, tab.url)
+        } else {
+            val targetUrl = pendingInitial ?: tab.url
+            if (targetUrl != BrowserConstants.HOME_URL && targetUrl.isNotBlank()) {
+                loadTabUrl(webView, tab.id, targetUrl)
+            }
         }
         return webView
     }
@@ -435,6 +466,12 @@ class BrowserWebViewPool(
         ws.mediaPlaybackRequiresUserGesture = !effectiveSoundAllowed
         ws.javaScriptCanOpenWindowsAutomatically = !effectiveBlockPopups
         ws.setSupportMultipleWindows(true)
+        ws.setGeolocationEnabled(
+            SitePermissionLifecycleHelper.resolveGeolocationEnabled(
+                siteGrantedOverride = if (currentHost.isNotEmpty()) siteLocationAllowedOverrides[currentHost] else null,
+                globalPolicy = settings.locationPermissionPolicy
+            )
+        )
 
         // Never allow mixed content by default; per-site explicit override enables compatibility mode
         val allowMixed = currentHost.isNotEmpty() && siteInsecureContentAllowed[currentHost] == true
@@ -455,13 +492,16 @@ class BrowserWebViewPool(
             ws.userAgentString = targetUa
         }
 
+        val effectiveThirdPartyCookies = SitePermissionLifecycleHelper.resolveThirdPartyCookiesEnabled(
+            cookiesEnabledGlobally = settings.cookiesEnabled,
+            thirdPartyCookiesEnabledGlobally = settings.thirdPartyCookiesEnabled,
+            siteOverride = if (currentHost.isNotEmpty()) siteThirdPartyCookieOverrides[currentHost] else null,
+            isIncognito = tab.isIncognito
+        )
         runCatching {
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(settings.cookiesEnabled)
-            cookieManager.setAcceptThirdPartyCookies(
-                webView,
-                settings.cookiesEnabled && settings.thirdPartyCookiesEnabled && !tab.isIncognito
-            )
+            cookieManager.setAcceptThirdPartyCookies(webView, effectiveThirdPartyCookies)
         }
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
@@ -752,10 +792,12 @@ class BrowserWebViewPool(
                     true
                 }
                 clearPendingSecurityHandlers(tab.id)
+                callbacks.onWebViewPermissionContextCleared(tab.id)
                 cosmeticDocStartHandlers.remove(tab.id)?.remove()
                 savedStates.remove(tab.id)
                 currentMainFrameUrls.remove(tab.id)
                 committedVisualTabs.remove(tab.id)
+                lastMainFrameErrorTimestamps.remove(tab.id)
                 liveViews.remove(tab.id)
                 (view.parent as? ViewGroup)?.removeView(view)
                 runCatching { view.destroy() }
@@ -920,6 +962,12 @@ class BrowserWebViewPool(
                 callbacks.onSitePermissionRequest(tab.id, host, mapped, request)
             }
 
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                if (request != null) {
+                    callbacks.onSitePermissionCanceled(tab.id, request)
+                }
+            }
+
             override fun onGeolocationPermissionsShowPrompt(
                 origin: String?,
                 callback: GeolocationPermissions.Callback?
@@ -935,6 +983,10 @@ class BrowserWebViewPool(
                     return
                 }
                 callbacks.onGeolocationPermissionRequest(tab.id, origin, host, callback)
+            }
+
+            override fun onGeolocationPermissionsHidePrompt() {
+                callbacks.onGeolocationPermissionCanceled(tab.id)
             }
 
             override fun onCreateWindow(
@@ -970,6 +1022,18 @@ class BrowserWebViewPool(
                         null
                     )
                 }
+                var helperDisposed = false
+                fun disposeHelperSafely() {
+                    if (helperDisposed) return
+                    helperDisposed = true
+                    helper.post {
+                        runCatching {
+                            helper.stopLoading()
+                            helper.destroy()
+                        }
+                    }
+                }
+                helper.postDelayed({ disposeHelperSafely() }, 8000L)
                 helper.webViewClient = object : WebViewClientCompat() {
                     override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                         val policy = SecurityUtils.evaluateNavigationUrl(
@@ -977,10 +1041,14 @@ class BrowserWebViewPool(
                             currentSettings.httpsOnlyModeEnabled,
                             sessionAllowedHttpHosts
                         )
-                        if (policy is UrlNavigationPolicy.AllowWeb) {
-                            callbacks.onOpenNewTab(policy.normalizedUrl, incognito)
+                        when (policy) {
+                            is UrlNavigationPolicy.AllowWeb -> callbacks.onOpenNewTab(policy.normalizedUrl, incognito)
+                            is UrlNavigationPolicy.ConfirmExternalScheme ->
+                                callbacks.onConfirmExternalScheme(tab.id, policy.scheme, policy.url)
+                            is UrlNavigationPolicy.Block ->
+                                callbacks.onNavigationBlocked(tab.id, policy.reason)
                         }
-                        runCatching { helper.destroy() }
+                        disposeHelperSafely()
                         return true
                     }
 
@@ -990,20 +1058,21 @@ class BrowserWebViewPool(
                             currentSettings.httpsOnlyModeEnabled,
                             sessionAllowedHttpHosts
                         )
-                        if (policy is UrlNavigationPolicy.AllowWeb) {
-                            callbacks.onOpenNewTab(policy.normalizedUrl, incognito)
+                        when (policy) {
+                            is UrlNavigationPolicy.AllowWeb -> callbacks.onOpenNewTab(policy.normalizedUrl, incognito)
+                            is UrlNavigationPolicy.ConfirmExternalScheme ->
+                                callbacks.onConfirmExternalScheme(tab.id, policy.scheme, policy.url)
+                            is UrlNavigationPolicy.Block ->
+                                callbacks.onNavigationBlocked(tab.id, policy.reason)
                         }
-                        runCatching {
-                            helper.stopLoading()
-                            helper.destroy()
-                        }
+                        disposeHelperSafely()
                     }
 
                     override fun onRenderProcessGone(
                         v: WebView,
                         detail: RenderProcessGoneDetail
                     ): Boolean {
-                        runCatching { helper.destroy() }
+                        disposeHelperSafely()
                         return true
                     }
                 }
@@ -1226,14 +1295,15 @@ class BrowserWebViewPool(
         if (liveViews.size < maxLiveWebViews) return
         val candidateKey = liveViews.keys.firstOrNull { it != protectTabId } ?: return
         clearPendingSecurityHandlers(candidateKey)
+        callbacks.onWebViewPermissionContextCleared(candidateKey)
         val oldView = liveViews.remove(candidateKey) ?: return
         cosmeticDocStartHandlers.remove(candidateKey)?.remove()
         committedVisualTabs.remove(candidateKey)
         val bundle = Bundle()
-        oldView.saveState(bundle)
+        runCatching { oldView.saveState(bundle) }
         savedStates[candidateKey] = bundle
         (oldView.parent as? ViewGroup)?.removeView(oldView)
-        oldView.destroy()
+        runCatching { oldView.destroy() }
     }
 
     fun trimMemory() {
@@ -1241,14 +1311,15 @@ class BrowserWebViewPool(
         if (activeKeys.size <= 1) return
         activeKeys.dropLast(1).forEach { key ->
             clearPendingSecurityHandlers(key)
+            callbacks.onWebViewPermissionContextCleared(key)
             cosmeticDocStartHandlers.remove(key)?.remove()
             committedVisualTabs.remove(key)
             liveViews.remove(key)?.let { oldView ->
                 val bundle = Bundle()
-                oldView.saveState(bundle)
+                runCatching { oldView.saveState(bundle) }
                 savedStates[key] = bundle
                 (oldView.parent as? ViewGroup)?.removeView(oldView)
-                oldView.destroy()
+                runCatching { oldView.destroy() }
             }
         }
     }
@@ -1263,6 +1334,8 @@ class BrowserWebViewPool(
 
     fun destroyTab(tabId: String, wasIncognito: Boolean, remainingIncognitoCount: Int) {
         clearPendingSecurityHandlers(tabId)
+        pendingInitialHttpUrls.remove(tabId)
+        callbacks.onWebViewPermissionContextCleared(tabId)
         savedStates.remove(tabId)
         tabMeta.remove(tabId)
         pageHosts.remove(tabId)
@@ -1280,7 +1353,7 @@ class BrowserWebViewPool(
         val closedView = liveViews.remove(tabId)
         closedView?.let { wv ->
             (wv.parent as? ViewGroup)?.removeView(wv)
-            wv.stopLoading()
+            runCatching { wv.stopLoading() }
             if (wasIncognito && !incognitoManager.isMultiProfileSupported) {
                 runCatching {
                     wv.clearCache(true)
@@ -1288,7 +1361,7 @@ class BrowserWebViewPool(
                     wv.clearHistory()
                 }
             }
-            wv.destroy()
+            runCatching { wv.destroy() }
         }
         if (wasIncognito) {
             incognitoManager.endIncognitoSessionIfNoTabsLeft(remainingIncognitoCount, closedView)
@@ -1297,15 +1370,60 @@ class BrowserWebViewPool(
 
     fun clearBrowsingData(clearCookies: Boolean, clearCache: Boolean, clearSiteData: Boolean) {
         if (clearCookies) {
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
+            runCatching {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+            }
         }
         if (clearSiteData) {
-            WebStorage.getInstance().deleteAllData()
+            runCatching { WebStorage.getInstance().deleteAllData() }
         }
         liveViews.values.forEach { wv ->
-            if (clearCache) wv.clearCache(true)
-            wv.clearFormData()
+            if (clearCache) runCatching { wv.clearCache(true) }
+            runCatching { wv.clearFormData() }
+        }
+    }
+
+    fun clearCookiesForHost(host: String) {
+        val clean = host.trim().lowercase()
+        if (clean.isBlank()) return
+        runCatching {
+            val cookieManager = CookieManager.getInstance()
+            val candidateOrigins = listOf("https://$clean", "http://$clean")
+            val domainVariants = listOf(clean, ".$clean")
+            candidateOrigins.forEach { originUrl ->
+                val rawHeader = cookieManager.getCookie(originUrl)
+                val cookieNames = SitePermissionLifecycleHelper.extractCookieNames(rawHeader)
+                cookieNames.forEach { cookieName ->
+                    cookieManager.setCookie(
+                        originUrl,
+                        "$cookieName=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+                    )
+                    domainVariants.forEach { dom ->
+                        cookieManager.setCookie(
+                            originUrl,
+                            "$cookieName=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; Domain=$dom"
+                        )
+                    }
+                }
+            }
+            cookieManager.flush()
+        }
+    }
+
+    fun clearSiteDataForHost(host: String) {
+        val clean = host.trim().lowercase()
+        if (clean.isBlank()) return
+        clearCookiesForHost(clean)
+        runCatching {
+            val storage = WebStorage.getInstance()
+            storage.deleteOrigin("https://$clean")
+            storage.deleteOrigin("http://$clean")
+        }
+        runCatching {
+            val geo = GeolocationPermissions.getInstance()
+            geo.clear("https://$clean")
+            geo.clear("http://$clean")
         }
     }
 
@@ -1421,13 +1539,21 @@ class BrowserWebViewPool(
                 onComplete(false)
                 return@evaluateJavascript
             }
-            Executors.newSingleThreadExecutor().execute {
-                val ok = runCatching {
-                    destFile.parentFile?.mkdirs()
-                    destFile.writeText(html, Charsets.UTF_8)
-                    true
-                }.getOrDefault(false)
-                onComplete(ok)
+            if (ioExecutor.isShutdown) {
+                onComplete(false)
+                return@evaluateJavascript
+            }
+            runCatching {
+                ioExecutor.execute {
+                    val ok = runCatching {
+                        destFile.parentFile?.mkdirs()
+                        destFile.writeText(html, Charsets.UTF_8)
+                        true
+                    }.getOrDefault(false)
+                    onComplete(ok)
+                }
+            }.onFailure {
+                onComplete(false)
             }
         }
     }
@@ -1470,14 +1596,22 @@ class BrowserWebViewPool(
         cosmeticDocStartHandlers.clear()
         liveViews.values.forEach { wv ->
             (wv.parent as? ViewGroup)?.removeView(wv)
-            wv.destroy()
+            runCatching { wv.stopLoading() }
+            runCatching { wv.destroy() }
         }
         liveViews.clear()
         savedStates.clear()
         tabMeta.clear()
         pageHosts.clear()
+        pageStartTimestamps.clear()
+        lastUserTouchTimestamps.clear()
+        lastBrowserNavTimestamps.clear()
         committedVisualTabs.clear()
         lastMainFrameErrorTimestamps.clear()
         currentMainFrameUrls.clear()
+        pendingInitialHttpUrls.clear()
+        sessionAllowedHttpHosts.clear()
+        sessionSslAllowedTabHosts.clear()
+        runCatching { ioExecutor.shutdown() }
     }
 }

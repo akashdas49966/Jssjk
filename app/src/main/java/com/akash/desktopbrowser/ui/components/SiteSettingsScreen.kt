@@ -87,9 +87,13 @@ fun SiteSettingsScreen(
     onSetSitePopupsOverride: (host: String, mode: String) -> Unit,
     onSetSiteSoundOverride: (host: String, mode: String) -> Unit,
     onSetSiteAutoDownloadsOverride: (host: String, mode: String) -> Unit,
+    onSetSiteThirdPartyCookiesOverride: (host: String, mode: String) -> Unit = { _, _ -> },
     onSetSiteDarkOverride: (host: String, mode: String) -> Unit,
     onSetSiteDesktopOverride: (host: String, mode: String) -> Unit,
     onSetSiteInsecureOverride: (host: String, allow: Boolean) -> Unit,
+    onClearSiteCookies: (host: String) -> Unit = {},
+    onClearSiteData: (host: String) -> Unit = {},
+    onClearBrowserCache: () -> Unit = {},
     onResetSite: (host: String) -> Unit,
     onClearAllPermissions: () -> Unit,
     onOpenAppSystemSettings: () -> Unit = {},
@@ -193,9 +197,14 @@ fun SiteSettingsScreen(
                         onSetPopupsOverride = { mode -> onSetSitePopupsOverride(host, mode) },
                         onSetSoundOverride = { mode -> onSetSiteSoundOverride(host, mode) },
                         onSetAutoDownloadsOverride = { mode -> onSetSiteAutoDownloadsOverride(host, mode) },
+                        onSetThirdPartyCookiesOverride = { mode -> onSetSiteThirdPartyCookiesOverride(host, mode) },
                         onSetDarkOverride = { mode -> onSetSiteDarkOverride(host, mode) },
                         onSetDesktopOverride = { mode -> onSetSiteDesktopOverride(host, mode) },
                         onSetInsecureOverride = { allow -> onSetSiteInsecureOverride(host, allow) },
+                        onOpenAppNotificationSettings = onOpenAppNotificationSettings,
+                        onClearCookies = { onClearSiteCookies(host) },
+                        onClearSiteData = { onClearSiteData(host) },
+                        onClearBrowserCache = onClearBrowserCache,
                         onResetSite = {
                             onResetSite(host)
                             selectedHost = null
@@ -219,6 +228,7 @@ fun SiteSettingsScreen(
                         onSetSitePopupsOverride = onSetSitePopupsOverride,
                         onSetSiteSoundOverride = onSetSiteSoundOverride,
                         onSetSiteAutoDownloadsOverride = onSetSiteAutoDownloadsOverride,
+                        onSetSiteThirdPartyCookiesOverride = onSetSiteThirdPartyCookiesOverride,
                         onOpenAppSystemSettings = onOpenAppSystemSettings,
                         onOpenAppNotificationSettings = onOpenAppNotificationSettings,
                         onOpenSiteDetail = { host -> selectedHost = host }
@@ -440,6 +450,7 @@ private fun CategoryDetailView(
     onSetSitePopupsOverride: (host: String, mode: String) -> Unit,
     onSetSiteSoundOverride: (host: String, mode: String) -> Unit,
     onSetSiteAutoDownloadsOverride: (host: String, mode: String) -> Unit,
+    onSetSiteThirdPartyCookiesOverride: (host: String, mode: String) -> Unit,
     onOpenAppSystemSettings: () -> Unit,
     onOpenAppNotificationSettings: () -> Unit,
     onOpenSiteDetail: (host: String) -> Unit
@@ -549,6 +560,29 @@ private fun CategoryDetailView(
                         )
                     }
                 }
+                if (category == SiteSettingCategory.THIRD_PARTY_COOKIES) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Accept Cookies (All Sites)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Master cookie toggle applies globally across Android WebView.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.cookiesEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSettings { it.copy(cookiesEnabled = enabled) }
+                            },
+                            modifier = Modifier.testTag("global_cookies_switch")
+                        )
+                    }
+                }
             }
         }
 
@@ -591,7 +625,8 @@ private fun CategoryDetailView(
                                     onSetSiteImagesOverride = onSetSiteImagesOverride,
                                     onSetSitePopupsOverride = onSetSitePopupsOverride,
                                     onSetSiteSoundOverride = onSetSiteSoundOverride,
-                                    onSetSiteAutoDownloadsOverride = onSetSiteAutoDownloadsOverride
+                                    onSetSiteAutoDownloadsOverride = onSetSiteAutoDownloadsOverride,
+                                    onSetSiteThirdPartyCookiesOverride = onSetSiteThirdPartyCookiesOverride
                                 )
                                 exceptionHostInput = ""
                             }
@@ -617,7 +652,8 @@ private fun CategoryDetailView(
                                     onSetSiteImagesOverride = onSetSiteImagesOverride,
                                     onSetSitePopupsOverride = onSetSitePopupsOverride,
                                     onSetSiteSoundOverride = onSetSiteSoundOverride,
-                                    onSetSiteAutoDownloadsOverride = onSetSiteAutoDownloadsOverride
+                                    onSetSiteAutoDownloadsOverride = onSetSiteAutoDownloadsOverride,
+                                    onSetSiteThirdPartyCookiesOverride = onSetSiteThirdPartyCookiesOverride
                                 )
                                 exceptionHostInput = ""
                             }
@@ -676,7 +712,8 @@ private fun CategoryDetailView(
                                     onSetSiteImagesOverride = onSetSiteImagesOverride,
                                     onSetSitePopupsOverride = onSetSitePopupsOverride,
                                     onSetSiteSoundOverride = onSetSiteSoundOverride,
-                                    onSetSiteAutoDownloadsOverride = onSetSiteAutoDownloadsOverride
+                                    onSetSiteAutoDownloadsOverride = onSetSiteAutoDownloadsOverride,
+                                    onSetSiteThirdPartyCookiesOverride = onSetSiteThirdPartyCookiesOverride
                                 )
                             },
                             modifier = Modifier.size(48.dp)
@@ -800,9 +837,14 @@ private fun SiteDetailView(
     onSetPopupsOverride: (String) -> Unit,
     onSetSoundOverride: (String) -> Unit,
     onSetAutoDownloadsOverride: (String) -> Unit,
+    onSetThirdPartyCookiesOverride: (String) -> Unit,
     onSetDarkOverride: (String) -> Unit,
     onSetDesktopOverride: (String) -> Unit,
     onSetInsecureOverride: (Boolean) -> Unit,
+    onOpenAppNotificationSettings: () -> Unit,
+    onClearCookies: () -> Unit,
+    onClearSiteData: () -> Unit,
+    onClearBrowserCache: () -> Unit,
     onResetSite: () -> Unit
 ) {
     var confirmReset by remember { mutableStateOf(false) }
@@ -841,6 +883,28 @@ private fun SiteDetailView(
             )
         }
 
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Notifications", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    "Android WebView does not expose Web Push notifications per website. Manage browser & download notifications in Android Settings.",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                OutlinedButton(
+                    onClick = onOpenAppNotificationSettings,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("App Notification Settings", fontSize = 12.sp)
+                }
+            }
+        }
+
         HorizontalDivider()
         Text("Content & Privacy Controls", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
 
@@ -849,6 +913,12 @@ private fun SiteDetailView(
             options = listOf("AUTO" to "Default", "ALLOW" to "Allow", "BLOCK" to "Block"),
             selected = control?.javaScriptOverride ?: "AUTO",
             onSelect = onSetJsOverride
+        )
+        SiteTripleOverrideCard(
+            title = "Third-Party Cookies",
+            options = listOf("AUTO" to "Default", "ALLOW" to "Allow", "BLOCK" to "Block"),
+            selected = control?.thirdPartyCookiesOverride ?: "AUTO",
+            onSelect = onSetThirdPartyCookiesOverride
         )
         SiteTripleOverrideCard(
             title = "Images",
@@ -905,6 +975,39 @@ private fun SiteDetailView(
             }
         }
 
+        HorizontalDivider()
+        Text("Storage & Data", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+
+        OutlinedButton(
+            onClick = onClearCookies,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("clear_site_cookies_button")
+        ) {
+            Text("Clear Cookies for $host", fontSize = 12.5.sp)
+        }
+
+        OutlinedButton(
+            onClick = onClearSiteData,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("clear_site_data_button")
+        ) {
+            Text("Clear All Site Data (Cookies, Storage & GPS)", fontSize = 12.5.sp)
+        }
+
+        OutlinedButton(
+            onClick = onClearBrowserCache,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("clear_site_cache_button")
+        ) {
+            Text("Clear Shared Browser Cache", fontSize = 12.5.sp)
+        }
+
         Spacer(Modifier.height(4.dp))
         Button(
             onClick = { confirmReset = true },
@@ -916,7 +1019,7 @@ private fun SiteDetailView(
         ) {
             Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Clear & Reset Site")
+            Text("Reset Site Permissions & Settings")
         }
     }
 
@@ -924,7 +1027,7 @@ private fun SiteDetailView(
         AlertDialog(
             onDismissRequest = { confirmReset = false },
             title = { Text("Reset $host?") },
-            text = { Text("Reset all remembered permissions and site overrides for $host back to browser defaults?") },
+            text = { Text("Reset all remembered permissions, site data, and overrides for $host back to browser defaults?") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -977,6 +1080,7 @@ private fun categoryIcon(cat: SiteSettingCategory): ImageVector = when (cat) {
     SiteSettingCategory.MICROPHONE -> AppIcons.Mic()
     SiteSettingCategory.NOTIFICATIONS -> AppIcons.ErrorOutline()
     SiteSettingCategory.JAVASCRIPT -> AppIcons.Code()
+    SiteSettingCategory.THIRD_PARTY_COOKIES -> AppIcons.Security()
     SiteSettingCategory.POPUPS_REDIRECTS -> AppIcons.Block()
     SiteSettingCategory.AUTOMATIC_DOWNLOADS -> AppIcons.Download()
     SiteSettingCategory.SOUND -> AppIcons.Tune()
@@ -1004,6 +1108,7 @@ private fun currentGlobalPolicyForCategory(
     SiteSettingCategory.CAMERA -> settings.cameraPermissionPolicy
     SiteSettingCategory.MICROPHONE -> settings.microphonePermissionPolicy
     SiteSettingCategory.JAVASCRIPT -> if (settings.javaScriptEnabled) SitePermissionPolicy.ALLOW else SitePermissionPolicy.BLOCK
+    SiteSettingCategory.THIRD_PARTY_COOKIES -> if (settings.thirdPartyCookiesEnabled) SitePermissionPolicy.ALLOW else SitePermissionPolicy.BLOCK
     SiteSettingCategory.POPUPS_REDIRECTS -> if (settings.blockPopupsAndRedirects) SitePermissionPolicy.BLOCK else SitePermissionPolicy.ALLOW
     SiteSettingCategory.AUTOMATIC_DOWNLOADS -> settings.automaticDownloadsPolicy
     SiteSettingCategory.SOUND -> if (settings.soundEnabledGlobally) SitePermissionPolicy.ALLOW else SitePermissionPolicy.BLOCK
@@ -1023,6 +1128,7 @@ private fun applyGlobalPolicyForCategory(
             SiteSettingCategory.CAMERA -> s.copy(cameraPermissionPolicy = policy)
             SiteSettingCategory.MICROPHONE -> s.copy(microphonePermissionPolicy = policy)
             SiteSettingCategory.JAVASCRIPT -> s.copy(javaScriptEnabled = policy == SitePermissionPolicy.ALLOW)
+            SiteSettingCategory.THIRD_PARTY_COOKIES -> s.copy(thirdPartyCookiesEnabled = policy == SitePermissionPolicy.ALLOW)
             SiteSettingCategory.POPUPS_REDIRECTS -> s.copy(blockPopupsAndRedirects = policy == SitePermissionPolicy.BLOCK)
             SiteSettingCategory.AUTOMATIC_DOWNLOADS -> s.copy(automaticDownloadsPolicy = policy)
             SiteSettingCategory.SOUND -> s.copy(soundEnabledGlobally = policy == SitePermissionPolicy.ALLOW)
@@ -1062,6 +1168,9 @@ private fun collectCategoryExceptions(
         SiteSettingCategory.JAVASCRIPT -> siteControls.filter { it.javaScriptOverride != "AUTO" }.map {
             CategoryExceptionRow(it.host, if (it.javaScriptOverride == "ALLOW") "Allowed" else "Blocked", it.javaScriptOverride == "ALLOW")
         }
+        SiteSettingCategory.THIRD_PARTY_COOKIES -> siteControls.filter { it.thirdPartyCookiesOverride != "AUTO" }.map {
+            CategoryExceptionRow(it.host, if (it.thirdPartyCookiesOverride == "ALLOW") "Allowed" else "Blocked", it.thirdPartyCookiesOverride == "ALLOW")
+        }
         SiteSettingCategory.IMAGES -> siteControls.filter { it.loadImagesOverride != "AUTO" }.map {
             CategoryExceptionRow(it.host, if (it.loadImagesOverride == "ALLOW") "Allowed" else "Blocked", it.loadImagesOverride == "ALLOW")
         }
@@ -1087,7 +1196,8 @@ private fun applySiteCategoryException(
     onSetSiteImagesOverride: (host: String, mode: String) -> Unit,
     onSetSitePopupsOverride: (host: String, mode: String) -> Unit,
     onSetSiteSoundOverride: (host: String, mode: String) -> Unit,
-    onSetSiteAutoDownloadsOverride: (host: String, mode: String) -> Unit
+    onSetSiteAutoDownloadsOverride: (host: String, mode: String) -> Unit,
+    onSetSiteThirdPartyCookiesOverride: (host: String, mode: String) -> Unit
 ) {
     val mode = if (allow) "ALLOW" else "BLOCK"
     when (category) {
@@ -1096,6 +1206,7 @@ private fun applySiteCategoryException(
         SiteSettingCategory.MICROPHONE,
         SiteSettingCategory.PROTECTED_CONTENT -> onSetSitePermission(host, category.key, allow)
         SiteSettingCategory.JAVASCRIPT -> onSetSiteJsOverride(host, mode)
+        SiteSettingCategory.THIRD_PARTY_COOKIES -> onSetSiteThirdPartyCookiesOverride(host, mode)
         SiteSettingCategory.IMAGES -> onSetSiteImagesOverride(host, mode)
         SiteSettingCategory.POPUPS_REDIRECTS -> onSetSitePopupsOverride(host, mode)
         SiteSettingCategory.SOUND -> onSetSiteSoundOverride(host, mode)
@@ -1112,7 +1223,8 @@ private fun clearSiteCategoryException(
     onSetSiteImagesOverride: (host: String, mode: String) -> Unit,
     onSetSitePopupsOverride: (host: String, mode: String) -> Unit,
     onSetSiteSoundOverride: (host: String, mode: String) -> Unit,
-    onSetSiteAutoDownloadsOverride: (host: String, mode: String) -> Unit
+    onSetSiteAutoDownloadsOverride: (host: String, mode: String) -> Unit,
+    onSetSiteThirdPartyCookiesOverride: (host: String, mode: String) -> Unit
 ) {
     when (category) {
         SiteSettingCategory.LOCATION,
@@ -1120,6 +1232,7 @@ private fun clearSiteCategoryException(
         SiteSettingCategory.MICROPHONE,
         SiteSettingCategory.PROTECTED_CONTENT -> onRevokeSitePermission(host, category.key)
         SiteSettingCategory.JAVASCRIPT -> onSetSiteJsOverride(host, "AUTO")
+        SiteSettingCategory.THIRD_PARTY_COOKIES -> onSetSiteThirdPartyCookiesOverride(host, "AUTO")
         SiteSettingCategory.IMAGES -> onSetSiteImagesOverride(host, "AUTO")
         SiteSettingCategory.POPUPS_REDIRECTS -> onSetSitePopupsOverride(host, "AUTO")
         SiteSettingCategory.SOUND -> onSetSiteSoundOverride(host, "AUTO")
@@ -1140,6 +1253,7 @@ private fun countSiteControlOverrides(ctrl: SiteControlEntity?): Int {
     if (ctrl.popupsOverride != "AUTO") count++
     if (ctrl.soundOverride != "AUTO") count++
     if (ctrl.autoDownloadsOverride != "AUTO") count++
+    if (ctrl.thirdPartyCookiesOverride != "AUTO") count++
     return count
 }
 

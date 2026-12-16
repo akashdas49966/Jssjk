@@ -87,6 +87,7 @@ data class SiteControlEntity(
     val popupsOverride: String = "AUTO", // AUTO, ALLOW, BLOCK
     val soundOverride: String = "AUTO", // AUTO, ALLOW, BLOCK
     val autoDownloadsOverride: String = "AUTO", // AUTO, ASK, ALLOW, BLOCK
+    val thirdPartyCookiesOverride: String = "AUTO", // AUTO, ALLOW, BLOCK
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -318,7 +319,7 @@ interface BrowserDao {
         ReadLaterEntity::class,
         UserscriptEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -441,6 +442,12 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `site_controls` ADD COLUMN `thirdPartyCookiesOverride` TEXT NOT NULL DEFAULT 'AUTO'")
+            }
+        }
+
         fun getInstance(context: Context): BrowserDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -448,7 +455,7 @@ abstract class BrowserDatabase : RoomDatabase() {
                     BrowserDatabase::class.java,
                     "akash_desktop_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build()
                     .also { INSTANCE = it }
             }

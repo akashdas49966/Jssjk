@@ -118,6 +118,7 @@ data class ExternalSchemePrompt(
 )
 
 data class SitePermissionPrompt(
+    val id: String = UUID.randomUUID().toString(),
     val tabId: String,
     val host: String,
     val origin: String?,
@@ -233,6 +234,52 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _pendingSitePermissionPrompt = MutableStateFlow<SitePermissionPrompt?>(null)
     val pendingSitePermissionPrompt: StateFlow<SitePermissionPrompt?> = _pendingSitePermissionPrompt.asStateFlow()
+
+    private val permissionPromptQueue = ArrayDeque<Pair<SitePermissionPrompt, PendingPermissionHandle>>()
+    private val activePermissionHandles = mutableListOf<PendingPermissionHandle>()
+
+    private class PendingPermissionHandle(
+        val tabId: String,
+        val isGeolocation: Boolean,
+        val webRequest: PermissionRequest? = null,
+        val geoCallback: GeolocationPermissions.Callback? = null,
+        val origin: String? = null
+    ) {
+        private val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun isSettled(): Boolean = settled.get()
+
+        fun cancelSilently() {
+            settled.set(true)
+        }
+
+        fun grant(approvedPerms: List<String>, retainGeo: Boolean = false) {
+            if (!settled.compareAndSet(false, true)) return
+            if (isGeolocation) {
+                runCatching { geoCallback?.invoke(origin.orEmpty(), true, retainGeo) }
+            } else {
+                val req = webRequest ?: return
+                val allowedResources = SitePermissionLifecycleHelper.filterSupportedWebResources(
+                    req.resources,
+                    approvedPerms
+                )
+                if (allowedResources.isNotEmpty()) {
+                    runCatching { req.grant(allowedResources.toTypedArray()) }
+                } else {
+                    runCatching { req.deny() }
+                }
+            }
+        }
+
+        fun deny(retainGeo: Boolean = false) {
+            if (!settled.compareAndSet(false, true)) return
+            if (isGeolocation) {
+                runCatching { geoCallback?.invoke(origin.orEmpty(), false, retainGeo) }
+            } else {
+                runCatching { webRequest?.deny() }
+            }
+        }
+    }
 
     private val _pendingRiskyDownload = MutableStateFlow<RiskyDownloadPrompt?>(null)
     val pendingRiskyDownload: StateFlow<RiskyDownloadPrompt?> = _pendingRiskyDownload.asStateFlow()
@@ -469,54 +516,87 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             permissions: List<String>,
             request: PermissionRequest
         ) {
+            val handle = PendingPermissionHandle(
+                tabId = tabId,
+                isGeolocation = false,
+                webRequest = request
+            )
+            activePermissionHandles.add(handle)
             viewModelScope.launch {
+                if (handle.isSettled() || tabs.value.none { it.id == tabId }) {
+                    handle.deny(false)
+                    activePermissionHandles.remove(handle)
+                    return@launch
+                }
                 val decisions = permissions.map { perm ->
                     perm to repository.getSitePermission(originHost, perm)
                 }
                 if (decisions.any { it.second?.granted == false }) {
-                    request.deny()
+                    handle.deny(false)
+                    activePermissionHandles.remove(handle)
                     return@launch
                 }
                 if (decisions.all { it.second?.granted == true }) {
-                    val androidPerms = mapSitePermsToAndroidPerms(permissions)
+                    val androidPerms = SitePermissionLifecycleHelper.mapSitePermsToAndroidPerms(permissions)
                     val dispatcher = onRequestAndroidPermissions
                     if (androidPerms.isNotEmpty() && dispatcher != null) {
                         dispatcher(androidPerms) { granted ->
-                            if (granted) request.grant(request.resources) else request.deny()
+                            if (!handle.isSettled()) {
+                                if (granted) handle.grant(permissions) else handle.deny(false)
+                            }
+                            activePermissionHandles.remove(handle)
                         }
                     } else {
-                        request.grant(request.resources)
+                        handle.grant(permissions)
+                        activePermissionHandles.remove(handle)
                     }
                     return@launch
                 }
                 val fallbackPolicies = decisions.filter { it.second == null }.map { (perm, _) ->
-                    globalPolicyForPermissionKey(perm, settings.value)
+                    SitePermissionLifecycleHelper.globalPolicyForPermissionKey(perm, settings.value)
                 }
                 if (fallbackPolicies.any { it == SitePermissionPolicy.BLOCK }) {
-                    request.deny()
+                    handle.deny(false)
+                    activePermissionHandles.remove(handle)
                     return@launch
                 }
                 if (fallbackPolicies.isNotEmpty() && fallbackPolicies.all { it == SitePermissionPolicy.ALLOW }) {
-                    val androidPerms = mapSitePermsToAndroidPerms(permissions)
+                    val androidPerms = SitePermissionLifecycleHelper.mapSitePermsToAndroidPerms(permissions)
                     val dispatcher = onRequestAndroidPermissions
                     if (androidPerms.isNotEmpty() && dispatcher != null) {
                         dispatcher(androidPerms) { granted ->
-                            if (granted) request.grant(request.resources) else request.deny()
+                            if (!handle.isSettled()) {
+                                if (granted) handle.grant(permissions) else handle.deny(false)
+                            }
+                            activePermissionHandles.remove(handle)
                         }
                     } else {
-                        request.grant(request.resources)
+                        handle.grant(permissions)
+                        activePermissionHandles.remove(handle)
                     }
                     return@launch
                 }
-                _pendingSitePermissionPrompt.value = SitePermissionPrompt(
-                    tabId = tabId,
-                    host = originHost,
-                    origin = request.origin?.toString(),
-                    permissions = permissions,
-                    isGeolocation = false,
-                    webPermissionRequest = request
+                enqueueSitePermissionPrompt(
+                    SitePermissionPrompt(
+                        tabId = tabId,
+                        host = originHost,
+                        origin = request.origin?.toString(),
+                        permissions = permissions,
+                        isGeolocation = false,
+                        webPermissionRequest = request
+                    ),
+                    handle
                 )
             }
+        }
+
+        override fun onSitePermissionCanceled(tabId: String, request: PermissionRequest) {
+            activePermissionHandles.filter { it.webRequest === request }.forEach {
+                it.cancelSilently()
+                activePermissionHandles.remove(it)
+            }
+            permissionPromptQueue.removeAll { it.second.webRequest === request }
+            _pendingSitePermissionPrompt.value = permissionPromptQueue.firstOrNull()?.first
         }
 
         override fun onGeolocationPermissionRequest(
@@ -525,52 +605,95 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             originHost: String,
             callback: GeolocationPermissions.Callback
         ) {
+            val handle = PendingPermissionHandle(
+                tabId = tabId,
+                isGeolocation = true,
+                geoCallback = callback,
+                origin = origin
+            )
+            activePermissionHandles.add(handle)
             viewModelScope.launch {
+                if (handle.isSettled() || tabs.value.none { it.id == tabId }) {
+                    handle.deny(false)
+                    activePermissionHandles.remove(handle)
+                    return@launch
+                }
                 val stored = repository.getSitePermission(originHost, "LOCATION")
                 if (stored?.granted == false) {
-                    callback.invoke(origin, false, false)
+                    handle.deny(false)
+                    activePermissionHandles.remove(handle)
                     return@launch
                 }
                 if (stored?.granted == true) {
+                    val androidPerms = SitePermissionLifecycleHelper.mapSitePermsToAndroidPerms(listOf("LOCATION"))
                     val dispatcher = onRequestAndroidPermissions
                     if (dispatcher != null) {
-                        dispatcher(listOf(Manifest.permission.ACCESS_FINE_LOCATION)) { granted ->
-                            callback.invoke(origin, granted, true)
+                        dispatcher(androidPerms) { granted ->
+                            if (!handle.isSettled()) {
+                                if (granted) handle.grant(listOf("LOCATION"), retainGeo = true)
+                                else handle.deny(false)
+                            }
+                            activePermissionHandles.remove(handle)
                         }
                     } else {
-                        callback.invoke(origin, true, true)
+                        handle.grant(listOf("LOCATION"), retainGeo = true)
+                        activePermissionHandles.remove(handle)
                     }
                     return@launch
                 }
                 val globalLocPolicy = settings.value.locationPermissionPolicy
                 if (globalLocPolicy == SitePermissionPolicy.BLOCK) {
-                    callback.invoke(origin, false, false)
+                    handle.deny(false)
+                    activePermissionHandles.remove(handle)
                     return@launch
                 }
                 if (globalLocPolicy == SitePermissionPolicy.ALLOW) {
+                    val androidPerms = SitePermissionLifecycleHelper.mapSitePermsToAndroidPerms(listOf("LOCATION"))
                     val dispatcher = onRequestAndroidPermissions
                     if (dispatcher != null) {
-                        dispatcher(listOf(Manifest.permission.ACCESS_FINE_LOCATION)) { granted ->
-                            callback.invoke(origin, granted, false)
+                        dispatcher(androidPerms) { granted ->
+                            if (!handle.isSettled()) {
+                                if (granted) handle.grant(listOf("LOCATION"), retainGeo = false)
+                                else handle.deny(false)
+                            }
+                            activePermissionHandles.remove(handle)
                         }
                     } else {
-                        callback.invoke(origin, true, false)
+                        handle.grant(listOf("LOCATION"), retainGeo = false)
+                        activePermissionHandles.remove(handle)
                     }
                     return@launch
                 }
-                _pendingSitePermissionPrompt.value = SitePermissionPrompt(
-                    tabId = tabId,
-                    host = originHost,
-                    origin = origin,
-                    permissions = listOf("LOCATION"),
-                    isGeolocation = true,
-                    geoCallback = callback
+                enqueueSitePermissionPrompt(
+                    SitePermissionPrompt(
+                        tabId = tabId,
+                        host = originHost,
+                        origin = origin,
+                        permissions = listOf("LOCATION"),
+                        isGeolocation = true,
+                        geoCallback = callback
+                    ),
+                    handle
                 )
             }
         }
 
+        override fun onGeolocationPermissionCanceled(tabId: String) {
+            activePermissionHandles.filter { it.tabId == tabId && it.isGeolocation }.forEach {
+                it.cancelSilently()
+                activePermissionHandles.remove(it)
+            }
+            permissionPromptQueue.removeAll { it.first.tabId == tabId && it.first.isGeolocation }
+            _pendingSitePermissionPrompt.value = permissionPromptQueue.firstOrNull()?.first
+        }
+
+        override fun onWebViewPermissionContextCleared(tabId: String) {
+            cancelPendingPermissionsForTab(tabId)
+        }
+
         override fun onRendererTerminated(tabId: String, didCrash: Boolean) {
             cancelLoadTimeout(tabId)
+            cancelPendingPermissionsForTab(tabId)
             tabManager.updateTab(tabId) { current ->
                 RendererRecoveryStateHelper.onRendererTerminated(
                     tab = current,
@@ -732,15 +855,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         viewModelScope.launch {
-            combine(settings, siteControls, activeTab, userscripts) { current, controls, tab, scripts ->
-                listOf(current, controls, tab, scripts)
+            combine(settings, siteControls, sitePermissions, activeTab, userscripts) { current, controls, perms, tab, scripts ->
+                listOf(current, controls, perms, tab, scripts)
             }.collect { values ->
                 val current = values[0] as BrowserSettings
                 @Suppress("UNCHECKED_CAST")
                 val controls = values[1] as List<SiteControlEntity>
-                val tab = values[2] as BrowserTab?
                 @Suppress("UNCHECKED_CAST")
-                val scripts = values[3] as List<UserscriptItem>
+                val perms = values[2] as List<SitePermissionEntity>
+                val tab = values[3] as BrowserTab?
+                @Suppress("UNCHECKED_CAST")
+                val scripts = values[4] as List<UserscriptItem>
 
                 val uiMode = getApplication<Application>().resources.configuration.uiMode and
                     Configuration.UI_MODE_NIGHT_MASK
@@ -757,6 +882,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val desktopMap = controls.associate { it.host.lowercase() to it.desktopModeOverride }
                 val popupMap = controls.associate { it.host.lowercase() to it.popupsOverride }
                 val soundMap = controls.associate { it.host.lowercase() to it.soundOverride }
+                val thirdPartyCookieMap = controls.associate { it.host.lowercase() to it.thirdPartyCookiesOverride }
+                val locationAllowedMap = perms
+                    .filter { it.permission == "LOCATION" }
+                    .associate { it.host.lowercase() to it.granted }
                 webViewPool.updateGlobalSettings(
                     settings = current,
                     appDarkEffective = isAppDark,
@@ -767,6 +896,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     siteDesktopMap = desktopMap,
                     sitePopupMap = popupMap,
                     siteSoundMap = soundMap,
+                    siteThirdPartyCookieMap = thirdPartyCookieMap,
+                    siteLocationAllowedMap = locationAllowedMap,
                     userscripts = scripts
                 )
 
@@ -835,6 +966,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _toastMessage.value = "Tab limit reached (${currentSettings.maxTabCount} tabs)."
             return
         }
+        if (url != BrowserConstants.HOME_URL && url.isNotBlank()) {
+            webViewPool.registerPendingNavigationUrl(tab.id, url)
+        }
         syncAddressToActiveTab()
         viewModelScope.launch { persistSession() }
     }
@@ -852,6 +986,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (tab == null) {
             _toastMessage.value = "Tab limit reached (${currentSettings.maxTabCount} tabs)."
             return
+        }
+        if (url != BrowserConstants.HOME_URL && url.isNotBlank()) {
+            webViewPool.registerPendingNavigationUrl(tab.id, url)
         }
         _toastMessage.value = "Opened in background tab"
         viewModelScope.launch { persistSession() }
@@ -875,6 +1012,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun closeTab(tabId: String) {
         cancelLoadTimeout(tabId)
+        cancelPendingPermissionsForTab(tabId)
         val currentSettings = settings.value
         val (closing, remainingIncognito) = tabManager.closeTab(
             tabId = tabId,
@@ -1063,10 +1201,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
                 _addressInput.value = if (isHome) "" else finalUrl
                 if (!isHome) {
+                    cancelPendingPermissionsForTab(tab.id)
                     startLoadTimeout(tab.id, finalUrl)
-                    webViewPool.findWebView(tab.id)?.let { wv ->
-                        webViewPool.loadTabUrl(wv, tab.id, url)
+                    val liveWv = webViewPool.findWebView(tab.id)
+                    if (liveWv != null) {
+                        webViewPool.loadTabUrl(liveWv, tab.id, url)
+                    } else {
+                        webViewPool.registerPendingNavigationUrl(tab.id, url)
                     }
+                } else {
+                    cancelPendingPermissionsForTab(tab.id)
+                    webViewPool.registerPendingNavigationUrl(tab.id, BrowserConstants.HOME_URL)
                 }
                 viewModelScope.launch { persistSession() }
             }
@@ -1483,9 +1628,37 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _pendingExternalSchemePrompt.value = null
     }
 
+    private fun enqueueSitePermissionPrompt(
+        prompt: SitePermissionPrompt,
+        handle: PendingPermissionHandle
+    ) {
+        if (handle.isSettled() || tabs.value.none { it.id == prompt.tabId }) {
+            handle.deny(false)
+            activePermissionHandles.remove(handle)
+            return
+        }
+        permissionPromptQueue.addLast(prompt to handle)
+        _pendingSitePermissionPrompt.value = permissionPromptQueue.firstOrNull()?.first
+    }
+
+    private fun cancelPendingPermissionsForTab(tabId: String) {
+        activePermissionHandles.filter { it.tabId == tabId }.forEach {
+            it.deny(false)
+            activePermissionHandles.remove(it)
+        }
+        permissionPromptQueue.removeAll { it.first.tabId == tabId }
+        _pendingSitePermissionPrompt.value = permissionPromptQueue.firstOrNull()?.first
+    }
+
     fun resolveSitePermissionPrompt(allow: Boolean, rememberDecision: Boolean) {
-        val prompt = _pendingSitePermissionPrompt.value ?: return
-        _pendingSitePermissionPrompt.value = null
+        val entry = permissionPromptQueue.removeFirstOrNull()
+        _pendingSitePermissionPrompt.value = permissionPromptQueue.firstOrNull()?.first
+        val (prompt, handle) = entry ?: return
+
+        if (handle.isSettled()) {
+            activePermissionHandles.remove(handle)
+            return
+        }
 
         if (!allow) {
             if (rememberDecision) {
@@ -1495,37 +1668,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
-            if (prompt.isGeolocation) {
-                prompt.geoCallback?.invoke(prompt.origin.orEmpty(), false, rememberDecision)
-            } else {
-                prompt.webPermissionRequest?.deny()
-            }
+            handle.deny(retainGeo = rememberDecision)
+            activePermissionHandles.remove(handle)
             return
         }
 
-        val androidPerms = mapSitePermsToAndroidPerms(prompt.permissions)
+        val androidPerms = SitePermissionLifecycleHelper.mapSitePermsToAndroidPerms(prompt.permissions)
         val finishAllow: (Boolean) -> Unit = { sysGranted ->
-            if (sysGranted) {
-                if (rememberDecision) {
-                    viewModelScope.launch {
-                        prompt.permissions.forEach { perm ->
-                            repository.setSitePermission(prompt.host, perm, granted = true)
+            if (!handle.isSettled()) {
+                if (sysGranted) {
+                    if (rememberDecision) {
+                        viewModelScope.launch {
+                            prompt.permissions.forEach { perm ->
+                                repository.setSitePermission(prompt.host, perm, granted = true)
+                            }
                         }
                     }
-                }
-                if (prompt.isGeolocation) {
-                    prompt.geoCallback?.invoke(prompt.origin.orEmpty(), true, rememberDecision)
+                    handle.grant(prompt.permissions, retainGeo = rememberDecision)
                 } else {
-                    prompt.webPermissionRequest?.let { req -> req.grant(req.resources) }
+                    handle.deny(retainGeo = false)
+                    _toastMessage.value = "System permission denied by user"
                 }
-            } else {
-                if (prompt.isGeolocation) {
-                    prompt.geoCallback?.invoke(prompt.origin.orEmpty(), false, false)
-                } else {
-                    prompt.webPermissionRequest?.deny()
-                }
-                _toastMessage.value = "System permission denied by user"
             }
+            activePermissionHandles.remove(handle)
         }
 
         val dispatcher = onRequestAndroidPermissions
@@ -1555,16 +1720,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _toastMessage.value = "All remembered site permissions cleared"
         }
     }
-
-    private fun mapSitePermsToAndroidPerms(sitePerms: List<String>): List<String> =
-        sitePerms.mapNotNull { perm ->
-            when (perm) {
-                "CAMERA" -> Manifest.permission.CAMERA
-                "MICROPHONE" -> Manifest.permission.RECORD_AUDIO
-                "LOCATION" -> Manifest.permission.ACCESS_FINE_LOCATION
-                else -> null
-            }
-        }.distinct()
 
     fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         val next = transform(settings.value)
@@ -1706,11 +1861,37 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setSiteThirdPartyCookiesOverride(host: String, mode: String) {
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            repository.setSiteThirdPartyCookiesOverride(host, mode)
+            _toastMessage.value = "Third-party cookies ($mode) saved for $host"
+        }
+    }
+
+    fun clearCookiesForSite(host: String) {
+        if (host.isBlank()) return
+        webViewPool.clearCookiesForHost(host)
+        _toastMessage.value = "Cleared cookies for $host"
+    }
+
+    fun clearSiteDataForSite(host: String) {
+        if (host.isBlank()) return
+        webViewPool.clearSiteDataForHost(host)
+        _toastMessage.value = "Cleared cookies, storage & location data for $host"
+    }
+
+    fun clearBrowserCacheOnly() {
+        webViewPool.clearBrowsingData(clearCookies = false, clearCache = true, clearSiteData = false)
+        _toastMessage.value = "Cleared shared browser WebView cache"
+    }
+
     fun resetSiteSettingsAndPermissions(host: String) {
         if (host.isBlank()) return
         viewModelScope.launch {
             repository.resetSiteSettingsAndPermissions(host)
-            _toastMessage.value = "Reset all permissions & settings for $host"
+            webViewPool.clearSiteDataForHost(host)
+            _toastMessage.value = "Reset all permissions, site data & settings for $host"
         }
     }
 
@@ -1833,15 +2014,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun dismissPermanentPermissionSettings() {
         _pendingPermanentDeniedPrompt.value = null
     }
-
-    private fun globalPolicyForPermissionKey(permKey: String, cur: BrowserSettings): SitePermissionPolicy =
-        when (permKey) {
-            "LOCATION" -> cur.locationPermissionPolicy
-            "CAMERA" -> cur.cameraPermissionPolicy
-            "MICROPHONE" -> cur.microphonePermissionPolicy
-            "PROTECTED_CONTENT" -> cur.protectedContentPolicy
-            else -> SitePermissionPolicy.ASK
-        }
 
     // --- Link Context Menu & Quick Download ---
 
@@ -2430,6 +2602,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        activePermissionHandles.toList().forEach { it.deny(false) }
+        activePermissionHandles.clear()
+        permissionPromptQueue.clear()
+        _pendingSitePermissionPrompt.value = null
         loadTimeoutJobs.values.forEach { it.cancel() }
         loadTimeoutJobs.clear()
         webViewPool.destroyAll()
