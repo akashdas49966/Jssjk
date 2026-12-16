@@ -260,6 +260,31 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private val exportHudConfigLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val json = viewModel.exportHudConfigJson()
+            val ok = writeTextSafely(uri, json)
+            viewModel.showToastMessage(
+                if (ok) "HUD layout JSON exported" else "Failed to export HUD layout JSON"
+            )
+        }
+    }
+
+    private val importHudConfigLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val json = readTextSafely(uri, maxBytes = 2 * 1024 * 1024)
+            if (json != null) {
+                viewModel.importHudConfigJson(json)
+            } else {
+                viewModel.showToastMessage("Could not read selected HUD config file")
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyEdgeToEdgeTheme(dark = false)
@@ -375,7 +400,9 @@ class MainActivity : FragmentActivity() {
                 onOpenAppSystemSettings = { openAppSystemSettings() },
                 onOpenAppNotificationSettings = { openAppNotificationSettings() },
                 onRequestDefaultBrowser = { requestDefaultBrowserRole() },
-                onOpenAutofillSettings = { openAutofillSettings() }
+                onOpenAutofillSettings = { openAutofillSettings() },
+                onExportHudConfig = { exportHudConfigLauncher.launch("akash_hud_layout.json") },
+                onImportHudConfig = { importHudConfigLauncher.launch(arrayOf("application/json", "text/plain")) }
             )
         }
 

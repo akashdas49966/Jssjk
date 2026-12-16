@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -49,8 +50,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -61,9 +64,17 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.akash.desktopbrowser.hud.HudAlignment
+import com.akash.desktopbrowser.hud.HudFontFamily
+import com.akash.desktopbrowser.hud.HudLayoutGeometry
+import com.akash.desktopbrowser.hud.HudPopupId
+import com.akash.desktopbrowser.hud.HudUrlDisplayMode
+import com.akash.desktopbrowser.hud.LocalHudProfile
+import com.akash.desktopbrowser.hud.LocalHudWorkspace
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.SearchShortcut
 import com.akash.desktopbrowser.model.SuggestionItem
+import com.akash.desktopbrowser.security.SecurityUtils
 import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.akash.desktopbrowser.ui.theme.LocalChromePalette
 import com.example.R
@@ -113,9 +124,16 @@ fun AddressBar(
     onToggleDesktopMode: () -> Unit,
     onZoomClick: () -> Unit,
     onSecurityBadgeClick: () -> Unit,
+    onVoiceSearch: () -> Unit = {},
+    onCycleSearchEngine: () -> Unit = {},
+    pageTitle: String = "",
     modifier: Modifier = Modifier
 ) {
     val palette = LocalChromePalette.current
+    val hudProfile = LocalHudProfile.current
+    val workspace = LocalHudWorkspace.current
+    val sb = hudProfile.searchBar
+    val suggestPopup = hudProfile.popup(HudPopupId.SEARCH_SUGGESTIONS)
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
     var isFocused by remember { mutableStateOf(false) }
@@ -174,59 +192,130 @@ fun AddressBar(
         BarPopupPositionProvider(showAbove = isBottomBar, gapPx = popupGapPx)
     }
 
-    Box(modifier = modifier) {
+    val resolvedBg = HudLayoutGeometry.parseHexColorOrNull(sb.backgroundHex, workspace.themeVariables)
+        ?: palette.addressBarFill
+    val resolvedBorder = HudLayoutGeometry.parseHexColorOrNull(sb.borderHex, workspace.themeVariables)
+        ?: palette.addressBarBorder.copy(alpha = 0.65f)
+    val resolvedText = HudLayoutGeometry.parseHexColorOrNull(sb.textColorHex, workspace.themeVariables)
+        ?: palette.primaryText
+    val resolvedFontFamily = when (sb.fontFamily) {
+        HudFontFamily.DEFAULT -> FontFamily.Default
+        HudFontFamily.SANS -> FontFamily.SansSerif
+        HudFontFamily.SERIF -> FontFamily.Serif
+        HudFontFamily.MONO -> FontFamily.Monospace
+    }
+    val resolvedTextAlign = when (sb.textAlignment) {
+        HudAlignment.CENTER -> TextAlign.Center
+        HudAlignment.END -> TextAlign.End
+        else -> TextAlign.Start
+    }
+    val effectiveHeight = sb.heightDp.coerceIn(32, 64).dp
+    val effectiveFontSp = if (sb.fontSizeSp > 0) sb.fontSizeSp.sp else (if (isCompactChrome) 13.sp else 13.5.sp)
+    val unfocusedDisplay = remember(input, currentUrl, pageTitle, sb.urlDisplayMode, isHome) {
+        if (input.isEmpty() || isHome) ""
+        else when (sb.urlDisplayMode) {
+            HudUrlDisplayMode.FULL -> input
+            HudUrlDisplayMode.HOST_ONLY -> SecurityUtils.extractHost(currentUrl).ifBlank { input }
+            HudUrlDisplayMode.TITLE_AND_HOST -> {
+                val host = SecurityUtils.extractHost(currentUrl)
+                val titleClean = pageTitle.trim()
+                if (titleClean.isNotBlank() && host.isNotBlank() && !titleClean.equals(host, true)) {
+                    "$titleClean • $host"
+                } else {
+                    host.ifBlank { input }
+                }
+            }
+        }
+    }
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(if (isCompactChrome) 36.dp else 38.dp)
+                .fillMaxWidth(sb.widthPercent / 100f)
+                .height(effectiveHeight)
+                .alpha(sb.opacity)
                 .then(swipeModifier),
-            shape = RoundedCornerShape(19.dp),
-            color = palette.addressBarFill,
-            border = BorderStroke(
-                width = if (isFocused) 1.5.dp else 1.dp,
-                color = if (isFocused) palette.accentBlue else palette.addressBarBorder.copy(alpha = 0.65f)
-            )
+            shape = RoundedCornerShape(sb.cornerRadiusDp.dp),
+            color = resolvedBg,
+            shadowElevation = sb.elevationDp.dp,
+            border = if (sb.borderWidthDp > 0f || isFocused) {
+                BorderStroke(
+                    width = if (isFocused) (sb.borderWidthDp + 0.5f).coerceAtLeast(1.5f).dp else sb.borderWidthDp.dp,
+                    color = if (isFocused) palette.accentBlue else resolvedBorder
+                )
+            } else {
+                null
+            }
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isCompactChrome) 10.dp else 12.dp),
+                    .padding(horizontal = sb.paddingDp.coerceIn(6, 20).dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .clickable(onClick = onSecurityBadgeClick)
-                        .testTag("security_badge_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    when {
-                        hasSslError -> Icon(
-                            imageVector = Icons.Default.Warning,
-                            contentDescription = "SSL certificate error",
-                            tint = palette.dangerRed,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        isHome -> Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = "Search or enter URL",
-                            tint = palette.secondaryText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        isHttps -> Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = "Secure HTTPS connection",
-                            tint = palette.secureGreen,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        else -> Icon(
-                            imageVector = AppIcons.Language(),
-                            contentDescription = "Unencrypted HTTP connection",
-                            tint = palette.secondaryText,
-                            modifier = Modifier.size(16.dp)
+                if (sb.showEngineSelector && !sb.engineSelectorOnRight) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.accentBlue.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .padding(end = 5.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCycleSearchEngine)
+                            .testTag("search_engine_pill_button")
+                    ) {
+                        Text(
+                            text = searchEngineName.take(6),
+                            color = palette.accentBlue,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
+                }
+
+                if (sb.showSecurityIcon) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .clickable(onClick = onSecurityBadgeClick)
+                            .testTag("security_badge_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when {
+                            hasSslError -> Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = "SSL certificate error",
+                                tint = palette.dangerRed,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            isHome && sb.showSearchIcon && !sb.searchIconOnRight -> Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search or enter URL",
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            isHttps -> Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Secure HTTPS connection",
+                                tint = palette.secureGreen,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            else -> Icon(
+                                imageVector = AppIcons.Language(),
+                                contentDescription = "Unencrypted HTTP connection",
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                } else if (sb.showSearchIcon && !sb.searchIconOnRight) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search",
+                        tint = palette.secondaryText,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
 
                 Spacer(Modifier.width(6.dp))
@@ -235,24 +324,34 @@ fun AddressBar(
                     modifier = Modifier
                         .weight(1f)
                         .onFocusChanged { isFocused = it.isFocused },
-                    contentAlignment = Alignment.CenterStart
+                    contentAlignment = when (sb.textAlignment) {
+                        HudAlignment.CENTER -> Alignment.Center
+                        HudAlignment.END -> Alignment.CenterEnd
+                        else -> Alignment.CenterStart
+                    }
                 ) {
                     if (input.isEmpty()) {
                         Text(
                             text = stringResource(R.string.address_placeholder, searchEngineName),
                             color = palette.secondaryText,
-                            fontSize = if (isCompactChrome) 13.sp else 13.5.sp,
+                            fontSize = effectiveFontSp,
+                            fontFamily = resolvedFontFamily,
+                            textAlign = resolvedTextAlign,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     BasicTextField(
-                        value = input,
+                        value = if (isFocused) input else unfocusedDisplay,
                         onValueChange = onInputChange,
                         singleLine = true,
+                        enabled = sb.enabled,
                         textStyle = TextStyle(
-                            color = palette.primaryText,
-                            fontSize = if (isCompactChrome) 13.sp else 13.5.sp
+                            color = resolvedText,
+                            fontSize = effectiveFontSp,
+                            fontFamily = resolvedFontFamily,
+                            textAlign = resolvedTextAlign
                         ),
                         cursorBrush = SolidColor(palette.accentBlue),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
@@ -269,7 +368,7 @@ fun AddressBar(
                     )
                 }
 
-                if (input.isNotEmpty() && isFocused) {
+                if (sb.showClearIcon && input.isNotEmpty() && isFocused) {
                     Box(
                         modifier = Modifier
                             .size(26.dp)
@@ -288,7 +387,63 @@ fun AddressBar(
                     Spacer(Modifier.width(4.dp))
                 }
 
-                if (zoomPercent != 100 && !isCompactChrome) {
+                if (sb.showSearchIcon && sb.searchIconOnRight) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .clickable { onSubmit(input) }
+                            .testTag("address_search_right_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search",
+                            tint = palette.accentBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                if (sb.showMicIcon) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .clickable(onClick = onVoiceSearch)
+                            .testTag("address_mic_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Mic(),
+                            contentDescription = "Voice search",
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                if (sb.showEngineSelector && sb.engineSelectorOnRight) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.accentBlue.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCycleSearchEngine)
+                            .testTag("search_engine_pill_button")
+                    ) {
+                        Text(
+                            text = searchEngineName.take(6),
+                            color = palette.accentBlue,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                if (sb.showZoomChip && zoomPercent != 100 && !isCompactChrome) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = palette.toolbarBackground,
@@ -308,7 +463,7 @@ fun AddressBar(
                     }
                 }
 
-                if (!isCompactChrome) {
+                if (sb.showDesktopTogglePill && !isCompactChrome) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = if (isDesktopMode) palette.accentBlue.copy(alpha = 0.14f) else palette.toolbarBackground,
@@ -339,20 +494,22 @@ fun AddressBar(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onToggleBookmark)
-                        .testTag("bookmark_star_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isBookmarked) Icons.Default.Star else AppIcons.StarBorder(),
-                        contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark this page",
-                        tint = if (isBookmarked) palette.accentBlue else palette.secondaryText,
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (sb.showBookmarkIcon) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onToggleBookmark)
+                            .testTag("bookmark_star_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Default.Star else AppIcons.StarBorder(),
+                            contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark this page",
+                            tint = if (isBookmarked) palette.accentBlue else palette.secondaryText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -360,19 +517,25 @@ fun AddressBar(
         val showPopup = (showSuggestions && suggestions.isNotEmpty()) ||
             (showShortcutHints && matchingShortcuts.isNotEmpty())
 
-        if (showPopup) {
+        if (showPopup && suggestPopup.enabled) {
             Popup(
                 popupPositionProvider = popupPositionProvider,
                 onDismissRequest = onDismissSuggestions,
                 properties = PopupProperties(focusable = false)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = palette.menuBackground,
-                    shadowElevation = 10.dp,
-                    border = BorderStroke(1.dp, palette.dividerColor.copy(alpha = 0.75f)),
+                    shape = RoundedCornerShape(suggestPopup.cornerRadiusDp.coerceIn(8, 28).dp),
+                    color = HudLayoutGeometry.parseHexColorOrNull(suggestPopup.backgroundHex, workspace.themeVariables)
+                        ?: palette.menuBackground,
+                    shadowElevation = suggestPopup.elevationDp.dp,
+                    border = BorderStroke(
+                        suggestPopup.borderWidthDp.coerceAtLeast(0.5f).dp,
+                        HudLayoutGeometry.parseHexColorOrNull(suggestPopup.borderHex, workspace.themeVariables)
+                            ?: palette.dividerColor.copy(alpha = 0.75f)
+                    ),
                     modifier = Modifier
-                        .fillMaxWidth(0.94f)
+                        .fillMaxWidth((suggestPopup.widthPercent / 100f).coerceIn(0.6f, 0.98f))
+                        .alpha(suggestPopup.opacity)
                         .padding(horizontal = 6.dp)
                 ) {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -412,12 +575,12 @@ fun AddressBar(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
+                                        .heightIn(min = sb.suggestionDensityDp.coerceIn(40, 72).dp)
                                         .clickable {
                                             focusManager.clearFocus()
                                             onSuggestionSelected(item)
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(

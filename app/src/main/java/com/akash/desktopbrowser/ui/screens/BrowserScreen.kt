@@ -58,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -89,10 +90,27 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.akash.desktopbrowser.adblock.TabAdBlockStats
+import com.akash.desktopbrowser.hud.HudActionId
+import com.akash.desktopbrowser.hud.HudLayoutGeometry
+import com.akash.desktopbrowser.hud.HudPopupId
+import com.akash.desktopbrowser.hud.HudPositionSlot
+import com.akash.desktopbrowser.hud.HudProfileMode
+import com.akash.desktopbrowser.hud.HudTargetId
+import com.akash.desktopbrowser.hud.LocalHudProfile
+import com.akash.desktopbrowser.hud.LocalHudWorkspace
+import com.akash.desktopbrowser.hud.ui.HudDesktopSidePanel
+import com.akash.desktopbrowser.hud.ui.HudFloatingToolbarOverlay
+import com.akash.desktopbrowser.hud.ui.HudInteractiveChromeWrapper
+import com.akash.desktopbrowser.hud.ui.HudLiveEditFloatingBanner
+import com.akash.desktopbrowser.hud.ui.HudQuickActionsStrip
+import com.akash.desktopbrowser.hud.ui.HudStudioModal
+import com.akash.desktopbrowser.hud.ui.LivePopupEditorModal
 import com.akash.desktopbrowser.model.AddressBarPosition
 import com.akash.desktopbrowser.model.BrowserConstants
 import com.akash.desktopbrowser.model.NetworkErrorKind
+import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.ui.components.AddShortcutDialog
+import com.akash.desktopbrowser.ui.components.AddressBar
 import com.akash.desktopbrowser.ui.components.ApkInstallConfirmDialog
 import com.akash.desktopbrowser.ui.components.AppLockOverlay
 import com.akash.desktopbrowser.ui.components.BookmarksManagerDialog
@@ -163,7 +181,9 @@ fun BrowserScreen(
     onOpenAppSystemSettings: () -> Unit = {},
     onOpenAppNotificationSettings: () -> Unit = {},
     onRequestDefaultBrowser: () -> Unit = {},
-    onOpenAutofillSettings: () -> Unit = {}
+    onOpenAutofillSettings: () -> Unit = {},
+    onExportHudConfig: () -> Unit = {},
+    onImportHudConfig: () -> Unit = {}
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
@@ -215,6 +235,18 @@ fun BrowserScreen(
     val pendingApkInstall by viewModel.pendingApkInstall.collectAsStateWithLifecycle()
     val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
     val requiresIncognitoUnlock by viewModel.requiresIncognitoUnlock.collectAsStateWithLifecycle()
+    val hudWorkspace by viewModel.hudWorkspace.collectAsStateWithLifecycle()
+    val canHudUndo by viewModel.canHudUndo.collectAsStateWithLifecycle()
+    val canHudRedo by viewModel.canHudRedo.collectAsStateWithLifecycle()
+
+    val isDesktopHudEffective = when (hudWorkspace.activeModeOverride) {
+        HudProfileMode.MOBILE -> false
+        HudProfileMode.DESKTOP -> true
+        HudProfileMode.AUTO -> !windowControls.shouldUseCompactChrome
+    }
+    val activeHudProfile = remember(hudWorkspace, isDesktopHudEffective) {
+        hudWorkspace.resolveProfile(isDesktopHudEffective)
+    }
 
     val isIncognitoActive = activeTab?.isIncognito == true
     val isSystemDark = isSystemInDarkTheme()
@@ -302,6 +334,10 @@ fun BrowserScreen(
 
     val showChrome = !isInPictureInPicture && !windowControls.isFullscreen
 
+    CompositionLocalProvider(
+        LocalHudWorkspace provides hudWorkspace,
+        LocalHudProfile provides activeHudProfile
+    ) {
     AkashDesktopTheme(settings = settings, isIncognito = isIncognitoActive) {
         val palette = LocalChromePalette.current
 
@@ -380,139 +416,321 @@ fun BrowserScreen(
                 val readLaterUnreadCount = remember(readLaterItems) {
                     readLaterItems.count { !it.isRead }
                 }
-                val isBottomAddressBar = settings.addressBarPosition == AddressBarPosition.BOTTOM
+                val isMiddleSearch = activeHudProfile.searchBar.positionSlot == HudPositionSlot.MIDDLE
+                val isBottomAddressBar = !isMiddleSearch && (
+                    settings.addressBarPosition == AddressBarPosition.BOTTOM ||
+                        activeHudProfile.searchBar.positionSlot == HudPositionSlot.BOTTOM
+                    )
 
-                @Composable
-                fun RenderBrowserToolbar(isBottomBar: Boolean) {
-                    BrowserToolbar(
-                        activeTab = activeTab,
-                        addressInput = addressInput,
-                        searchEngineName = settings.searchEngine.displayName,
-                        isBookmarked = isCurrentBookmarked,
-                        isCompactChrome = windowControls.shouldUseCompactChrome,
-                        isFullscreen = windowControls.isFullscreen,
-                        themeMode = settings.themeMode,
-                        blockedCount = currentTabStats.blockedCount,
-                        adBlockActiveForSite = effectiveAdBlockOnSite,
-                        suggestions = suggestions,
-                        showSuggestions = showSuggestions,
-                        addressFocusRequester = addressFocusRequester,
-                        settings = settings,
-                        isBottomBar = isBottomBar,
-                        hasRecentlyClosedTab = recentlyClosedTabs.isNotEmpty(),
-                        readLaterUnreadCount = readLaterUnreadCount,
-                        onSwipeNextTab = viewModel::switchToNextTab,
-                        onSwipePrevTab = viewModel::switchToPreviousTab,
-                        onBack = { viewModel.goBack() },
-                        onForward = { viewModel.goForward() },
-                        onRefreshOrStop = { viewModel.refreshOrStop() },
-                        onHome = { viewModel.goHome() },
-                        onAddressChange = viewModel::onAddressInputChanged,
-                        onAddressSubmit = viewModel::navigateFromAddressBar,
-                        onSuggestionSelected = { suggestion ->
-                            val target = suggestion.url ?: suggestion.text
-                            viewModel.navigateFromAddressBar(target)
-                        },
-                        onDismissSuggestions = viewModel::dismissSuggestions,
-                        onToggleBookmark = viewModel::toggleCurrentPageBookmark,
-                        onToggleDesktopMode = viewModel::toggleDesktopMode,
-                        onZoomIn = { viewModel.adjustZoom(+10) },
-                        onZoomOut = { viewModel.adjustZoom(-10) },
-                        onNewTab = { viewModel.openNewTab(isIncognito = isIncognitoActive) },
-                        onOpenIncognitoTab = { viewModel.openNewTab(isIncognito = true) },
-                        onReopenClosedTab = { viewModel.reopenClosedTab() },
-                        onOpenTabSwitcher = { viewModel.openModal(BrowserModal.TAB_SEARCH) },
-                        onOpenSiteControls = { viewModel.openModal(BrowserModal.SITE_CONTROLS) },
-                        onOpenBookmarks = { viewModel.openModal(BrowserModal.BOOKMARKS) },
-                        onOpenReadLater = { viewModel.openModal(BrowserModal.READ_LATER) },
-                        onAddToReadLater = viewModel::addCurrentPageToReadLater,
-                        onOpenHistory = { viewModel.openModal(BrowserModal.HISTORY) },
-                        onOpenDownloads = { viewModel.openModal(BrowserModal.DOWNLOADS) },
-                        onOpenSavedPages = {
+                fun dispatchHudAction(actionId: HudActionId) {
+                    when (actionId) {
+                        HudActionId.BACK -> viewModel.goBack()
+                        HudActionId.FORWARD -> viewModel.goForward()
+                        HudActionId.RELOAD -> viewModel.refreshOrStop()
+                        HudActionId.HOME -> viewModel.goHome()
+                        HudActionId.SHIELD -> viewModel.openModal(BrowserModal.SITE_CONTROLS)
+                        HudActionId.BOOKMARK_TOGGLE -> viewModel.toggleCurrentPageBookmark()
+                        HudActionId.DESKTOP_MODE -> viewModel.toggleDesktopMode()
+                        HudActionId.BOOKMARKS -> viewModel.openModal(BrowserModal.BOOKMARKS)
+                        HudActionId.DOWNLOADS -> viewModel.openModal(BrowserModal.DOWNLOADS)
+                        HudActionId.HISTORY -> viewModel.openModal(BrowserModal.HISTORY)
+                        HudActionId.TAB_SWITCHER -> viewModel.openModal(BrowserModal.TAB_SEARCH)
+                        HudActionId.NEW_TAB -> viewModel.openNewTab(isIncognito = isIncognitoActive)
+                        HudActionId.NEW_INCOGNITO -> viewModel.openNewTab(isIncognito = true)
+                        HudActionId.REOPEN_CLOSED -> viewModel.reopenClosedTab()
+                        HudActionId.READ_LATER -> viewModel.openModal(BrowserModal.READ_LATER)
+                        HudActionId.ADD_READ_LATER -> viewModel.addCurrentPageToReadLater()
+                        HudActionId.SAVED_PAGES -> {
                             viewModel.refreshSavedPagesList()
                             viewModel.openModal(BrowserModal.SAVED_PAGES)
-                        },
-                        onSavePageOffline = viewModel::saveCurrentPageOffline,
-                        onOpenFindInPage = viewModel::openFindInPage,
-                        onOpenTranslatePage = { viewModel.openModal(BrowserModal.TRANSLATE_PAGE) },
-                        onFontSizeSmaller = { viewModel.adjustFontSize(-2) },
-                        onFontSizeLarger = { viewModel.adjustFontSize(+2) },
-                        onToggleLoadImages = viewModel::toggleLoadImages,
-                        onViewPageSource = viewModel::openViewPageSource,
-                        onOpenWebpageInfo = viewModel::openWebpageInfo,
-                        onOpenScreenshots = {
+                        }
+                        HudActionId.SAVE_OFFLINE -> viewModel.saveCurrentPageOffline()
+                        HudActionId.USERSCRIPTS -> viewModel.openModal(BrowserModal.USERSCRIPTS)
+                        HudActionId.FIND_IN_PAGE -> viewModel.openFindInPage()
+                        HudActionId.TRANSLATE -> viewModel.openModal(BrowserModal.TRANSLATE_PAGE)
+                        HudActionId.FONT_SIZE -> viewModel.adjustFontSize(+2)
+                        HudActionId.ZOOM -> viewModel.adjustZoom(+10)
+                        HudActionId.LOAD_IMAGES -> viewModel.toggleLoadImages()
+                        HudActionId.VIEW_SOURCE -> viewModel.openViewPageSource()
+                        HudActionId.PAGE_INFO -> viewModel.openWebpageInfo()
+                        HudActionId.SCREENSHOT -> {
                             viewModel.refreshScreenshotsList()
                             viewModel.openModal(BrowserModal.SCREENSHOTS)
-                        },
-                        onOpenUserscripts = { viewModel.openModal(BrowserModal.USERSCRIPTS) },
-                        onSharePage = {
-                            val tab = activeTab
-                            if (tab != null && tab.url != BrowserConstants.HOME_URL) {
-                                onSharePage(tab.title.ifBlank { tab.url }, tab.url)
-                            } else {
-                                viewModel.showToastMessage("Open a webpage to share")
-                            }
-                        },
-                        onCopyLink = {
-                            val url = activeTab?.url.orEmpty()
+                        }
+                        HudActionId.SHARE -> activeTab?.let { tab ->
+                            if (tab.url != BrowserConstants.HOME_URL) onSharePage(tab.title.ifBlank { tab.url }, tab.url)
+                        }
+                        HudActionId.COPY_LINK -> activeTab?.url?.let { url ->
                             if (url.isNotBlank() && url != BrowserConstants.HOME_URL) {
                                 onCopyLink(url)
                                 viewModel.showToastMessage("Link copied to clipboard")
-                            } else {
-                                viewModel.showToastMessage("Open a webpage to copy its link")
+                            }
+                        }
+                        HudActionId.PRINT -> activeTab?.let { tab ->
+                            if (tab.url != BrowserConstants.HOME_URL) onPrintPage(tab.id, tab.title.ifBlank { tab.url })
+                        }
+                        HudActionId.OPEN_EXTERNAL -> activeTab?.url?.let { url ->
+                            if (url.isNotBlank() && url != BrowserConstants.HOME_URL) onOpenExternalApp(url)
+                        }
+                        HudActionId.FULLSCREEN -> viewModel.toggleFullscreen()
+                        HudActionId.PIP -> onEnterPipMode()
+                        HudActionId.THEME_CYCLE -> viewModel.cycleThemeMode()
+                        HudActionId.CLEAR_CACHE -> viewModel.clearWebCacheAndCookies(false, true, false)
+                        HudActionId.HUD_STUDIO -> viewModel.openModal(BrowserModal.HUD_EDITOR)
+                        HudActionId.POPUP_EDITOR -> viewModel.openPopupVisualEditor(HudPopupId.MAIN_MENU)
+                        HudActionId.SETTINGS -> viewModel.openModal(BrowserModal.SETTINGS)
+                    }
+                }
+
+                @Composable
+                fun RenderBrowserToolbar(isBottomBar: Boolean, hideAddressBar: Boolean = false) {
+                    val targetId = if (isBottomBar) HudTargetId.BOTTOM_TOOLBAR else HudTargetId.TOP_TOOLBAR
+                    HudInteractiveChromeWrapper(
+                        targetId = targetId,
+                        isLiveEditMode = hudWorkspace.isLiveVisualEditMode,
+                        isSelected = hudWorkspace.selectedEditTarget == targetId,
+                        onSelectTarget = viewModel::selectHudEditTarget,
+                        onOpenInspector = { viewModel.openModal(BrowserModal.HUD_EDITOR) },
+                        onDragOffset = { _, dy ->
+                            if (dy > 28f && !isBottomBar) {
+                                viewModel.updateHudWorkspace { w ->
+                                    w.updateActiveProfile(isDesktopHudEffective) { p ->
+                                        p.copy(searchBar = p.searchBar.copy(positionSlot = HudPositionSlot.BOTTOM))
+                                    }
+                                }
+                            } else if (dy < -28f && isBottomBar) {
+                                viewModel.updateHudWorkspace { w ->
+                                    w.updateActiveProfile(isDesktopHudEffective) { p ->
+                                        p.copy(searchBar = p.searchBar.copy(positionSlot = HudPositionSlot.TOP))
+                                    }
+                                }
                             }
                         },
-                        onPrintPage = {
-                            val tab = activeTab
-                            if (tab != null && tab.url != BrowserConstants.HOME_URL) {
-                                onPrintPage(tab.id, tab.title.ifBlank { tab.url })
-                            } else {
-                                viewModel.showToastMessage("Open a webpage to print")
+                        onResizeDelta = { dw, dh ->
+                            viewModel.updateHudWorkspace(recordHistory = false) { w ->
+                                w.updateActiveProfile(isDesktopHudEffective) { p ->
+                                    val tb = p.toolbar(targetId)
+                                    val next = tb.copy(
+                                        widthPercent = (tb.widthPercent + dw).coerceIn(45f, 100f),
+                                        heightDp = (tb.heightDp + dh).coerceIn(38, 80)
+                                    ).clamped()
+                                    p.copy(toolbars = p.toolbars + (targetId to next))
+                                }
                             }
-                        },
-                        onOpenExternalApp = {
-                            val url = activeTab?.url.orEmpty()
-                            if (url.isNotBlank() && url != BrowserConstants.HOME_URL) {
-                                onOpenExternalApp(url)
-                            } else {
-                                viewModel.showToastMessage("Open a webpage first")
-                            }
-                        },
-                        onClearCache = { viewModel.clearWebCacheAndCookies(clearCookies = false, clearCache = true, clearSiteData = false) },
-                        onFullscreenToggle = viewModel::toggleFullscreen,
-                        onEnterPipMode = onEnterPipMode,
-                        onCycleTheme = viewModel::cycleThemeMode,
-                        onOpenSettings = { viewModel.openModal(BrowserModal.SETTINGS) },
-                        onSecurityBadgeClick = viewModel::openWebpageInfo
-                    )
+                        }
+                    ) {
+                        BrowserToolbar(
+                            activeTab = activeTab,
+                            addressInput = addressInput,
+                            searchEngineName = settings.searchEngine.displayName,
+                            isBookmarked = isCurrentBookmarked,
+                            isCompactChrome = !isDesktopHudEffective,
+                            isFullscreen = windowControls.isFullscreen,
+                            themeMode = settings.themeMode,
+                            blockedCount = currentTabStats.blockedCount,
+                            adBlockActiveForSite = effectiveAdBlockOnSite,
+                            suggestions = suggestions,
+                            showSuggestions = showSuggestions,
+                            addressFocusRequester = addressFocusRequester,
+                            settings = settings,
+                            isBottomBar = isBottomBar,
+                            hasRecentlyClosedTab = recentlyClosedTabs.isNotEmpty(),
+                            readLaterUnreadCount = readLaterUnreadCount,
+                            onSwipeNextTab = viewModel::switchToNextTab,
+                            onSwipePrevTab = viewModel::switchToPreviousTab,
+                            onBack = { viewModel.goBack() },
+                            onForward = { viewModel.goForward() },
+                            onRefreshOrStop = { viewModel.refreshOrStop() },
+                            onHome = { viewModel.goHome() },
+                            onAddressChange = viewModel::onAddressInputChanged,
+                            onAddressSubmit = viewModel::navigateFromAddressBar,
+                            onSuggestionSelected = { suggestion ->
+                                val target = suggestion.url ?: suggestion.text
+                                viewModel.navigateFromAddressBar(target)
+                            },
+                            onDismissSuggestions = viewModel::dismissSuggestions,
+                            onToggleBookmark = viewModel::toggleCurrentPageBookmark,
+                            onToggleDesktopMode = viewModel::toggleDesktopMode,
+                            onZoomIn = { viewModel.adjustZoom(+10) },
+                            onZoomOut = { viewModel.adjustZoom(-10) },
+                            onNewTab = { viewModel.openNewTab(isIncognito = isIncognitoActive) },
+                            onOpenIncognitoTab = { viewModel.openNewTab(isIncognito = true) },
+                            onReopenClosedTab = { viewModel.reopenClosedTab() },
+                            onOpenTabSwitcher = { viewModel.openModal(BrowserModal.TAB_SEARCH) },
+                            onOpenSiteControls = { viewModel.openModal(BrowserModal.SITE_CONTROLS) },
+                            onOpenBookmarks = { viewModel.openModal(BrowserModal.BOOKMARKS) },
+                            onOpenReadLater = { viewModel.openModal(BrowserModal.READ_LATER) },
+                            onAddToReadLater = viewModel::addCurrentPageToReadLater,
+                            onOpenHistory = { viewModel.openModal(BrowserModal.HISTORY) },
+                            onOpenDownloads = { viewModel.openModal(BrowserModal.DOWNLOADS) },
+                            onOpenSavedPages = {
+                                viewModel.refreshSavedPagesList()
+                                viewModel.openModal(BrowserModal.SAVED_PAGES)
+                            },
+                            onSavePageOffline = viewModel::saveCurrentPageOffline,
+                            onOpenFindInPage = viewModel::openFindInPage,
+                            onOpenTranslatePage = { viewModel.openModal(BrowserModal.TRANSLATE_PAGE) },
+                            onFontSizeSmaller = { viewModel.adjustFontSize(-2) },
+                            onFontSizeLarger = { viewModel.adjustFontSize(+2) },
+                            onToggleLoadImages = viewModel::toggleLoadImages,
+                            onViewPageSource = viewModel::openViewPageSource,
+                            onOpenWebpageInfo = viewModel::openWebpageInfo,
+                            onOpenScreenshots = {
+                                viewModel.refreshScreenshotsList()
+                                viewModel.openModal(BrowserModal.SCREENSHOTS)
+                            },
+                            onOpenUserscripts = { viewModel.openModal(BrowserModal.USERSCRIPTS) },
+                            onSharePage = {
+                                val tab = activeTab
+                                if (tab != null && tab.url != BrowserConstants.HOME_URL) {
+                                    onSharePage(tab.title.ifBlank { tab.url }, tab.url)
+                                } else {
+                                    viewModel.showToastMessage("Open a webpage to share")
+                                }
+                            },
+                            onCopyLink = {
+                                val url = activeTab?.url.orEmpty()
+                                if (url.isNotBlank() && url != BrowserConstants.HOME_URL) {
+                                    onCopyLink(url)
+                                    viewModel.showToastMessage("Link copied to clipboard")
+                                } else {
+                                    viewModel.showToastMessage("Open a webpage to copy its link")
+                                }
+                            },
+                            onPrintPage = {
+                                val tab = activeTab
+                                if (tab != null && tab.url != BrowserConstants.HOME_URL) {
+                                    onPrintPage(tab.id, tab.title.ifBlank { tab.url })
+                                } else {
+                                    viewModel.showToastMessage("Open a webpage to print")
+                                }
+                            },
+                            onOpenExternalApp = {
+                                val url = activeTab?.url.orEmpty()
+                                if (url.isNotBlank() && url != BrowserConstants.HOME_URL) {
+                                    onOpenExternalApp(url)
+                                } else {
+                                    viewModel.showToastMessage("Open a webpage first")
+                                }
+                            },
+                            onClearCache = { viewModel.clearWebCacheAndCookies(clearCookies = false, clearCache = true, clearSiteData = false) },
+                            onFullscreenToggle = viewModel::toggleFullscreen,
+                            onEnterPipMode = onEnterPipMode,
+                            onCycleTheme = viewModel::cycleThemeMode,
+                            onOpenSettings = { viewModel.openModal(BrowserModal.SETTINGS) },
+                            onSecurityBadgeClick = viewModel::openWebpageInfo,
+                            onOpenHudStudio = { viewModel.openModal(BrowserModal.HUD_EDITOR) },
+                            onOpenPopupEditor = { viewModel.openPopupVisualEditor(HudPopupId.MAIN_MENU) },
+                            onVoiceSearch = onVoiceSearch,
+                            onCycleSearchEngine = {
+                                val all = SearchEngine.entries
+                                val next = all[(all.indexOf(settings.searchEngine) + 1) % all.size]
+                                viewModel.updateSettings { it.copy(searchEngine = next) }
+                            },
+                            hideIntegratedAddressBar = hideAddressBar,
+                            onInvokeExtraAction = ::dispatchHudAction
+                        )
+                    }
                 }
 
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (showChrome) {
-                        BrowserTabBar(
-                            tabs = tabs,
-                            activeTabId = activeTabId,
-                            favicons = favicons,
-                            isIncognitoSession = isIncognitoActive,
-                            themeMode = settings.themeMode,
-                            isCompactChrome = windowControls.shouldUseCompactChrome,
-                            onSelectTab = viewModel::selectTab,
-                            onCloseTab = viewModel::closeTab,
-                            onNewTab = { viewModel.openNewTab(isIncognito = isIncognitoActive) },
-                            onTabSearch = { viewModel.openModal(BrowserModal.TAB_SEARCH) },
-                            onCycleTheme = viewModel::cycleThemeMode,
-                            onMinimizeWindow = onMinimizeWindow,
-                            onSmallWindowPip = onEnterPipMode,
-                            onToggleBigRestore = viewModel::toggleCompactLayout,
-                            onFullscreenToggle = viewModel::toggleFullscreen,
-                            onCloseWindow = { viewModel.openModal(BrowserModal.CLOSE_CONFIRM) }
-                        )
-
-                        if (!isBottomAddressBar) {
-                            RenderBrowserToolbar(isBottomBar = false)
+                        if (activeHudProfile.showTabBar) {
+                            HudInteractiveChromeWrapper(
+                                targetId = HudTargetId.TAB_BAR,
+                                isLiveEditMode = hudWorkspace.isLiveVisualEditMode,
+                                isSelected = hudWorkspace.selectedEditTarget == HudTargetId.TAB_BAR,
+                                onSelectTarget = viewModel::selectHudEditTarget,
+                                onOpenInspector = { viewModel.openModal(BrowserModal.HUD_EDITOR) },
+                                onResizeDelta = { _, dh ->
+                                    viewModel.updateHudWorkspace(recordHistory = false) { w ->
+                                        w.updateActiveProfile(isDesktopHudEffective) { p ->
+                                            val c = p.component(HudTargetId.TAB_BAR)
+                                            p.copy(components = p.components + (HudTargetId.TAB_BAR to c.copy(heightDp = (c.heightDp + dh).coerceIn(30, 64)).clamped()))
+                                        }
+                                    }
+                                }
+                            ) {
+                                BrowserTabBar(
+                                    tabs = tabs,
+                                    activeTabId = activeTabId,
+                                    favicons = favicons,
+                                    isIncognitoSession = isIncognitoActive,
+                                    themeMode = settings.themeMode,
+                                    isCompactChrome = !isDesktopHudEffective,
+                                    onSelectTab = viewModel::selectTab,
+                                    onCloseTab = viewModel::closeTab,
+                                    onNewTab = { viewModel.openNewTab(isIncognito = isIncognitoActive) },
+                                    onTabSearch = { viewModel.openModal(BrowserModal.TAB_SEARCH) },
+                                    onCycleTheme = viewModel::cycleThemeMode,
+                                    onMinimizeWindow = onMinimizeWindow,
+                                    onSmallWindowPip = onEnterPipMode,
+                                    onToggleBigRestore = viewModel::toggleCompactLayout,
+                                    onFullscreenToggle = viewModel::toggleFullscreen,
+                                    onCloseWindow = { viewModel.openModal(BrowserModal.CLOSE_CONFIRM) }
+                                )
+                            }
                         }
 
-                        if (!windowControls.shouldUseCompactChrome &&
+                        if (!isBottomAddressBar) {
+                            RenderBrowserToolbar(
+                                isBottomBar = false,
+                                hideAddressBar = isMiddleSearch || activeHudProfile.searchBar.standaloneBar
+                            )
+                        }
+
+                        if ((activeHudProfile.searchBar.standaloneBar && !isMiddleSearch && !isBottomAddressBar) &&
+                            activeHudProfile.searchBar.visible
+                        ) {
+                            HudInteractiveChromeWrapper(
+                                targetId = HudTargetId.SEARCH_BAR,
+                                isLiveEditMode = hudWorkspace.isLiveVisualEditMode,
+                                isSelected = hudWorkspace.selectedEditTarget == HudTargetId.SEARCH_BAR,
+                                onSelectTarget = viewModel::selectHudEditTarget,
+                                onOpenInspector = { viewModel.openModal(BrowserModal.HUD_EDITOR) }
+                            ) {
+                                Surface(color = palette.toolbarBackground, modifier = Modifier.fillMaxWidth()) {
+                                    AddressBar(
+                                        input = addressInput,
+                                        currentUrl = activeTab?.url ?: "",
+                                        searchEngineName = settings.searchEngine.displayName,
+                                        isBookmarked = isCurrentBookmarked,
+                                        isDesktopMode = activeTab?.isDesktopMode ?: true,
+                                        isCompactChrome = !isDesktopHudEffective || !settings.toolbarShowDesktopToggle,
+                                        zoomPercent = activeTab?.zoomPercent ?: 100,
+                                        hasSslError = !activeTab?.sslErrorMessage.isNullOrBlank(),
+                                        suggestions = suggestions,
+                                        showSuggestions = showSuggestions,
+                                        focusRequester = addressFocusRequester,
+                                        isBottomBar = false,
+                                        gestureSwipeTabSwitchEnabled = settings.gestureSwipeTabSwitchEnabled,
+                                        onSwipeNextTab = viewModel::switchToNextTab,
+                                        onSwipePrevTab = viewModel::switchToPreviousTab,
+                                        onInputChange = viewModel::onAddressInputChanged,
+                                        onSubmit = viewModel::navigateFromAddressBar,
+                                        onSuggestionSelected = { s -> viewModel.navigateFromAddressBar(s.url ?: s.text) },
+                                        onDismissSuggestions = viewModel::dismissSuggestions,
+                                        onToggleBookmark = viewModel::toggleCurrentPageBookmark,
+                                        onToggleDesktopMode = viewModel::toggleDesktopMode,
+                                        onZoomClick = { viewModel.adjustZoom(-10) },
+                                        onSecurityBadgeClick = viewModel::openWebpageInfo,
+                                        onVoiceSearch = onVoiceSearch,
+                                        pageTitle = activeTab?.title ?: "",
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (activeHudProfile.showQuickActionsBar) {
+                            HudQuickActionsStrip(
+                                profile = activeHudProfile,
+                                onInvokeAction = ::dispatchHudAction
+                            )
+                        }
+
+                        if (isDesktopHudEffective &&
+                            activeHudProfile.showBookmarkBar &&
                             settings.showBookmarkBar &&
                             bookmarks.isNotEmpty() &&
                             !isIncognitoActive
@@ -525,10 +743,36 @@ fun BrowserScreen(
                         }
                     }
 
-                    Box(
+                    Row(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
+                    ) {
+                        if (showChrome && activeHudProfile.showSidePanel && !activeHudProfile.sidePanelOnRight) {
+                            HudDesktopSidePanel(
+                                profile = activeHudProfile,
+                                bookmarks = bookmarks,
+                                history = history,
+                                downloads = downloads,
+                                readLaterItems = readLaterItems,
+                                onSelectTab = { nextTab ->
+                                    viewModel.updateHudWorkspace(recordHistory = false) { w ->
+                                        w.updateActiveProfile(isDesktopHudEffective) { p -> p.copy(sidePanelTab = nextTab) }
+                                    }
+                                },
+                                onOpenUrl = viewModel::navigateToUrl,
+                                onCloseSidePanel = {
+                                    viewModel.updateHudWorkspace { w ->
+                                        w.updateActiveProfile(isDesktopHudEffective) { p -> p.copy(showSidePanel = false) }
+                                    }
+                                }
+                            )
+                        }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
                             .background(palette.activeTabBackground)
                     ) {
                         val current = activeTab
@@ -817,26 +1061,181 @@ fun BrowserScreen(
                                 }
                             }
                         }
+                        // Middle Standalone Search Bar Option
+                        if (showChrome && isMiddleSearch && activeHudProfile.searchBar.visible) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = palette.toolbarBackground.copy(alpha = 0.94f),
+                                shadowElevation = 8.dp,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .fillMaxWidth(0.92f)
+                                    .testTag("middle_search_bar_container")
+                            ) {
+                                AddressBar(
+                                    input = addressInput,
+                                    currentUrl = activeTab?.url ?: "",
+                                    searchEngineName = settings.searchEngine.displayName,
+                                    isBookmarked = isCurrentBookmarked,
+                                    isDesktopMode = activeTab?.isDesktopMode ?: true,
+                                    isCompactChrome = !isDesktopHudEffective || !settings.toolbarShowDesktopToggle,
+                                    zoomPercent = activeTab?.zoomPercent ?: 100,
+                                    hasSslError = !activeTab?.sslErrorMessage.isNullOrBlank(),
+                                    suggestions = suggestions,
+                                    showSuggestions = showSuggestions,
+                                    focusRequester = addressFocusRequester,
+                                    isBottomBar = false,
+                                    gestureSwipeTabSwitchEnabled = settings.gestureSwipeTabSwitchEnabled,
+                                    onSwipeNextTab = viewModel::switchToNextTab,
+                                    onSwipePrevTab = viewModel::switchToPreviousTab,
+                                    onInputChange = viewModel::onAddressInputChanged,
+                                    onSubmit = viewModel::navigateFromAddressBar,
+                                    onSuggestionSelected = { s -> viewModel.navigateFromAddressBar(s.url ?: s.text) },
+                                    onDismissSuggestions = viewModel::dismissSuggestions,
+                                    onToggleBookmark = viewModel::toggleCurrentPageBookmark,
+                                    onToggleDesktopMode = viewModel::toggleDesktopMode,
+                                    onZoomClick = { viewModel.adjustZoom(-10) },
+                                    onSecurityBadgeClick = viewModel::openWebpageInfo,
+                                    onVoiceSearch = onVoiceSearch,
+                                    pageTitle = activeTab?.title ?: "",
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+
+                        // Draggable Floating Toolbar Overlay
+                        if (showChrome && activeHudProfile.showFloatingToolbar) {
+                            HudFloatingToolbarOverlay(
+                                profile = activeHudProfile,
+                                onDragDelta = { dx, dy ->
+                                    viewModel.updateHudWorkspace(recordHistory = false) { w ->
+                                        w.updateActiveProfile(isDesktopHudEffective) { p ->
+                                            val tb = p.toolbar(HudTargetId.FLOATING_TOOLBAR)
+                                            val snapped = HudLayoutGeometry.snapDragWithGuides(
+                                                rawX = tb.xOffsetDp + dx,
+                                                rawY = tb.yOffsetDp + dy,
+                                                snapEnabled = p.gridSnapEnabled,
+                                                gridDp = p.gridSizeDp,
+                                                maxX = 160f,
+                                                maxY = 220f
+                                            )
+                                            p.copy(toolbars = p.toolbars + (HudTargetId.FLOATING_TOOLBAR to tb.copy(xOffsetDp = snapped.xDp, yOffsetDp = snapped.yDp).clamped()))
+                                        }
+                                    }
+                                },
+                                onInvokeAction = ::dispatchHudAction,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 12.dp)
+                            )
+                        }
+
+                        // On-Screen Live Visual HUD Edit Banner
+                        if (hudWorkspace.isLiveVisualEditMode) {
+                            HudLiveEditFloatingBanner(
+                                selectedTarget = hudWorkspace.selectedEditTarget,
+                                canUndo = canHudUndo,
+                                canRedo = canHudRedo,
+                                onUndo = viewModel::undoHudChange,
+                                onRedo = viewModel::redoHudChange,
+                                onOpenStudio = { viewModel.openModal(BrowserModal.HUD_EDITOR) },
+                                onResetProfile = viewModel::resetActiveHudProfileToDefault,
+                                onAdjustHeight = { dh ->
+                                    val target = hudWorkspace.selectedEditTarget ?: return@HudLiveEditFloatingBanner
+                                    viewModel.updateHudWorkspace { w ->
+                                        w.updateActiveProfile(isDesktopHudEffective) { p ->
+                                            if (target in p.toolbars) {
+                                                val tb = p.toolbar(target)
+                                                p.copy(toolbars = p.toolbars + (target to tb.copy(heightDp = tb.heightDp + dh).clamped()))
+                                            } else {
+                                                val c = p.component(target)
+                                                p.copy(components = p.components + (target to c.copy(heightDp = c.heightDp + dh).clamped()))
+                                            }
+                                        }
+                                    }
+                                },
+                                onAdjustWidth = { dw ->
+                                    val target = hudWorkspace.selectedEditTarget ?: return@HudLiveEditFloatingBanner
+                                    viewModel.updateHudWorkspace { w ->
+                                        w.updateActiveProfile(isDesktopHudEffective) { p ->
+                                            if (target in p.toolbars) {
+                                                val tb = p.toolbar(target)
+                                                p.copy(toolbars = p.toolbars + (target to tb.copy(widthPercent = tb.widthPercent + dw).clamped()))
+                                            } else {
+                                                val c = p.component(target)
+                                                p.copy(components = p.components + (target to c.copy(widthPercent = c.widthPercent + dw).clamped()))
+                                            }
+                                        }
+                                    }
+                                },
+                                onToggleVisibility = {
+                                    val target = hudWorkspace.selectedEditTarget ?: return@HudLiveEditFloatingBanner
+                                    viewModel.updateHudWorkspace { w ->
+                                        w.updateActiveProfile(isDesktopHudEffective) { p ->
+                                            val c = p.component(target)
+                                            var updated = p.copy(components = p.components + (target to c.copy(visible = !c.visible)))
+                                            if (target == HudTargetId.TAB_BAR) updated = updated.copy(showTabBar = !c.visible)
+                                            if (target == HudTargetId.BOTTOM_NAV_BAR) updated = updated.copy(showBottomNavBar = !c.visible)
+                                            updated
+                                        }
+                                    }
+                                },
+                                onDone = { viewModel.setLiveVisualEditMode(false) },
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 10.dp)
+                            )
+                        }
+                    }
+
+                        if (showChrome && activeHudProfile.showSidePanel && activeHudProfile.sidePanelOnRight) {
+                            HudDesktopSidePanel(
+                                profile = activeHudProfile,
+                                bookmarks = bookmarks,
+                                history = history,
+                                downloads = downloads,
+                                readLaterItems = readLaterItems,
+                                onSelectTab = { nextTab ->
+                                    viewModel.updateHudWorkspace(recordHistory = false) { w ->
+                                        w.updateActiveProfile(isDesktopHudEffective) { p -> p.copy(sidePanelTab = nextTab) }
+                                    }
+                                },
+                                onOpenUrl = viewModel::navigateToUrl,
+                                onCloseSidePanel = {
+                                    viewModel.updateHudWorkspace { w ->
+                                        w.updateActiveProfile(isDesktopHudEffective) { p -> p.copy(showSidePanel = false) }
+                                    }
+                                }
+                            )
+                        }
                     }
 
                     if (showChrome && isBottomAddressBar) {
                         RenderBrowserToolbar(isBottomBar = true)
                     }
 
-                    if (showChrome && windowControls.shouldUseCompactChrome) {
+                    if (showChrome && !isDesktopHudEffective && activeHudProfile.showBottomNavBar) {
                         val bottomTab = activeTab
                         val canGoBack = bottomTab?.canGoBack == true ||
                             (bottomTab != null && bottomTab.url != BrowserConstants.HOME_URL)
-                        CompactBottomNavBar(
-                            canGoBack = canGoBack,
-                            canGoForward = bottomTab?.canGoForward == true,
-                            tabCount = tabs.size,
-                            onBack = { viewModel.goBack() },
-                            onForward = { viewModel.goForward() },
-                            onHome = { viewModel.goHome() },
-                            onShowTabs = { viewModel.openModal(BrowserModal.TAB_SEARCH) },
-                            onNewTab = { viewModel.openNewTab(isIncognito = isIncognitoActive) }
-                        )
+                        HudInteractiveChromeWrapper(
+                            targetId = HudTargetId.BOTTOM_NAV_BAR,
+                            isLiveEditMode = hudWorkspace.isLiveVisualEditMode,
+                            isSelected = hudWorkspace.selectedEditTarget == HudTargetId.BOTTOM_NAV_BAR,
+                            onSelectTarget = viewModel::selectHudEditTarget,
+                            onOpenInspector = { viewModel.openModal(BrowserModal.HUD_EDITOR) }
+                        ) {
+                            CompactBottomNavBar(
+                                canGoBack = canGoBack,
+                                canGoForward = bottomTab?.canGoForward == true,
+                                tabCount = tabs.size,
+                                onBack = { viewModel.goBack() },
+                                onForward = { viewModel.goForward() },
+                                onHome = { viewModel.goHome() },
+                                onShowTabs = { viewModel.openModal(BrowserModal.TAB_SEARCH) },
+                                onNewTab = { viewModel.openNewTab(isIncognito = isIncognitoActive) }
+                            )
+                        }
                     }
                 }
 
@@ -867,6 +1266,8 @@ fun BrowserScreen(
                             onExportBookmarks = onExportBookmarks,
                             onBackupSettings = onBackupSettings,
                             onRestoreSettings = onRestoreSettings,
+                            onOpenHudStudio = { viewModel.openModal(BrowserModal.HUD_EDITOR) },
+                            onOpenPopupEditor = { viewModel.openPopupVisualEditor(HudPopupId.MAIN_MENU) },
                             onTrimMemory = viewModel::onTrimMemory,
                             onDismiss = { viewModel.openModal(BrowserModal.NONE) }
                         )
@@ -1146,6 +1547,55 @@ fun BrowserScreen(
                     )
                 }
 
+                BrowserModal.HUD_EDITOR -> HudStudioModal(
+                    workspace = hudWorkspace,
+                    isDesktopEffective = isDesktopHudEffective,
+                    canUndo = canHudUndo,
+                    canRedo = canHudRedo,
+                    onUndo = viewModel::undoHudChange,
+                    onRedo = viewModel::redoHudChange,
+                    onSetProfileMode = viewModel::setHudProfileMode,
+                    onApplyPreset = viewModel::applyHudPreset,
+                    onUpdateProfile = { isDesktopTarget, transform ->
+                        viewModel.updateHudWorkspace { w ->
+                            if (isDesktopTarget) {
+                                w.copy(desktopProfile = transform(w.desktopProfile))
+                            } else {
+                                w.copy(mobileProfile = transform(w.mobileProfile))
+                            }
+                        }
+                    },
+                    onUpdateThemeVars = { vars ->
+                        viewModel.updateHudWorkspace { it.copy(themeVariables = vars) }
+                    },
+                    onApplyCode = viewModel::applyHudCode,
+                    onSaveLayoutProfile = viewModel::saveCurrentHudLayout,
+                    onLoadLayoutProfile = viewModel::loadSavedHudLayout,
+                    onDeleteLayoutProfile = viewModel::deleteSavedHudLayout,
+                    onResetProfile = viewModel::resetActiveHudProfileToDefault,
+                    onEnterLiveDragMode = {
+                        viewModel.setLiveVisualEditMode(true, HudTargetId.TOP_TOOLBAR)
+                    },
+                    onOpenPopupEditor = { pid -> viewModel.openPopupVisualEditor(pid) },
+                    onExportConfigJson = onExportHudConfig,
+                    onImportConfigJson = onImportHudConfig,
+                    onDismiss = { viewModel.openModal(BrowserModal.NONE) }
+                )
+
+                BrowserModal.POPUP_EDITOR -> LivePopupEditorModal(
+                    workspace = hudWorkspace,
+                    initialPopupId = hudWorkspace.livePopupEditId ?: HudPopupId.MAIN_MENU,
+                    isDesktopEffective = isDesktopHudEffective,
+                    onApplyPopupConfig = viewModel::updatePopupConfig,
+                    onUpdateMenuActions = { transform ->
+                        viewModel.updateHudWorkspace { w ->
+                            w.updateActiveProfile(isDesktopHudEffective, transform)
+                        }
+                    },
+                    onRestorePopupDefault = viewModel::restorePopupDefault,
+                    onDismiss = { viewModel.openModal(BrowserModal.NONE) }
+                )
+
                 BrowserModal.NONE,
                 BrowserModal.SETTINGS,
                 BrowserModal.SITE_PERMISSIONS -> Unit
@@ -1257,6 +1707,7 @@ fun BrowserScreen(
                 onUnlock = viewModel::unlockIncognitoWithBiometric
             )
         }
+    }
     }
 }
 

@@ -34,6 +34,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.akash.desktopbrowser.adblock.TabAdBlockStats
+import com.akash.desktopbrowser.hud.HudLayoutGeometry
+import com.akash.desktopbrowser.hud.HudPopupId
+import com.akash.desktopbrowser.hud.LocalHudProfile
+import com.akash.desktopbrowser.hud.LocalHudWorkspace
 import com.akash.desktopbrowser.ui.theme.AppIcons
 import com.example.R
 
@@ -73,9 +77,16 @@ fun SiteControlsBottomSheet(
         .sortedByDescending { it.value }
         .take(25)
 
+    val popupCfg = LocalHudProfile.current.popup(HudPopupId.SITE_SHIELD)
+    val workspace = LocalHudWorkspace.current
+    val sheetBg = HudLayoutGeometry.parseHexColorOrNull(popupCfg.backgroundHex, workspace.themeVariables)
+        ?: MaterialTheme.colorScheme.surface
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = sheetBg,
+        shape = RoundedCornerShape(topStart = popupCfg.cornerRadiusDp.dp, topEnd = popupCfg.cornerRadiusDp.dp),
+        sheetMaxWidth = popupCfg.maxWidthDp.coerceIn(320, 760).dp
     ) {
         Column(
             modifier = Modifier

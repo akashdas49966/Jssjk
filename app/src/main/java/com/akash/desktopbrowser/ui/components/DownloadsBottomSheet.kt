@@ -55,6 +55,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.akash.desktopbrowser.hud.HudLayoutGeometry
+import com.akash.desktopbrowser.hud.HudPopupId
+import com.akash.desktopbrowser.hud.LocalHudProfile
+import com.akash.desktopbrowser.hud.LocalHudWorkspace
 import com.akash.desktopbrowser.model.DownloadItem
 import com.akash.desktopbrowser.model.DownloadState
 import com.akash.desktopbrowser.security.SecurityUtils
@@ -111,10 +115,17 @@ fun DownloadsBottomSheet(
         }
     }
 
+    val popupCfg = LocalHudProfile.current.popup(HudPopupId.DOWNLOADS)
+    val workspace = LocalHudWorkspace.current
+    val sheetBg = HudLayoutGeometry.parseHexColorOrNull(popupCfg.backgroundHex, workspace.themeVariables)
+        ?: MaterialTheme.colorScheme.surface
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = sheetBg,
+        shape = RoundedCornerShape(topStart = popupCfg.cornerRadiusDp.dp, topEnd = popupCfg.cornerRadiusDp.dp),
+        sheetMaxWidth = popupCfg.maxWidthDp.coerceIn(320, 760).dp,
         modifier = Modifier.testTag("downloads_bottom_sheet")
     ) {
         Column(

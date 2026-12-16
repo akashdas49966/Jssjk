@@ -55,6 +55,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.akash.desktopbrowser.hud.HudLayoutGeometry
+import com.akash.desktopbrowser.hud.HudPopupId
+import com.akash.desktopbrowser.hud.LocalHudProfile
+import com.akash.desktopbrowser.hud.LocalHudWorkspace
 import com.akash.desktopbrowser.manager.IncognitoManager
 import com.akash.desktopbrowser.model.BookmarkFolder
 import com.akash.desktopbrowser.model.BookmarkItem
@@ -100,8 +104,15 @@ fun TabSearchDialog(
         }
     }
 
+    val tabPopup = LocalHudProfile.current.popup(HudPopupId.TAB_SWITCHER)
+    val workspace = LocalHudWorkspace.current
+    val tabPopupBg = HudLayoutGeometry.parseHexColorOrNull(tabPopup.backgroundHex, workspace.themeVariables)
+        ?: MaterialTheme.colorScheme.surface
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(tabPopup.cornerRadiusDp.dp),
+        containerColor = tabPopupBg,
         title = { Text("Tab Switcher (${tabs.size} open)") },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -248,8 +259,15 @@ fun BookmarksManagerDialog(
         else bookmarks.filter { it.folderId == selectedFolderId }
     }
 
+    val bmPopup = LocalHudProfile.current.popup(HudPopupId.BOOKMARKS)
+    val workspace = LocalHudWorkspace.current
+    val bmBg = HudLayoutGeometry.parseHexColorOrNull(bmPopup.backgroundHex, workspace.themeVariables)
+        ?: MaterialTheme.colorScheme.surface
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(bmPopup.cornerRadiusDp.dp),
+        containerColor = bmBg,
         title = { Text("Bookmarks Manager") },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -433,8 +451,15 @@ fun HistoryManagerDialog(
         }
     }
 
+    val histPopup = LocalHudProfile.current.popup(HudPopupId.HISTORY)
+    val workspace = LocalHudWorkspace.current
+    val histBg = HudLayoutGeometry.parseHexColorOrNull(histPopup.backgroundHex, workspace.themeVariables)
+        ?: MaterialTheme.colorScheme.surface
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(histPopup.cornerRadiusDp.dp),
+        containerColor = histBg,
         title = { Text("Browsing History") },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {

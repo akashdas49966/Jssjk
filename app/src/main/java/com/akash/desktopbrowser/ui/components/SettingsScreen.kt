@@ -91,7 +91,7 @@ private enum class SettingsSubPage(
     TABS_GROUPS("Tabs and Tab Groups", false, "tab count desktop user agent bookmarks bar"),
     HOMEPAGE_CUSTOMIZATION("Homepage Customization", false, "wallpaper shortcuts recent visits scaling"),
     NOTIFICATIONS("Notifications", false, "download alerts system notifications"),
-    APPEARANCE("Appearance", false, "theme dark mode amoled address bar top bottom toolbar"),
+    APPEARANCE("Appearance", false, "theme dark mode amoled address bar top bottom toolbar hud layout popup customize visual editor"),
     ACCESSIBILITY("Accessibility & Reading", false, "font size zoom images software rendering gestures"),
     SITE_SETTINGS("Site Settings", false, "permissions location camera microphone javascript popups sound"),
     LANGUAGES("Languages", false, "accept-language locale translate"),
@@ -141,6 +141,8 @@ fun BrowserSettingsScreen(
     onExportBookmarks: () -> Unit = {},
     onBackupSettings: () -> Unit = {},
     onRestoreSettings: () -> Unit = {},
+    onOpenHudStudio: () -> Unit = {},
+    onOpenPopupEditor: () -> Unit = {},
     onTrimMemory: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -292,7 +294,9 @@ fun BrowserSettingsScreen(
 
                         SettingsSubPage.APPEARANCE -> AppearanceSettingsPage(
                             settings = settings,
-                            onUpdateSettings = onUpdateSettings
+                            onUpdateSettings = onUpdateSettings,
+                            onOpenHudStudio = onOpenHudStudio,
+                            onOpenPopupEditor = onOpenPopupEditor
                         )
 
                         SettingsSubPage.ACCESSIBILITY -> AccessibilitySettingsPage(
@@ -1054,8 +1058,36 @@ private fun NotificationsSettingsPage(
 @Composable
 private fun AppearanceSettingsPage(
     settings: BrowserSettings,
-    onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit
+    onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
+    onOpenHudStudio: () -> Unit = {},
+    onOpenPopupEditor: () -> Unit = {}
 ) {
+    SettingsSectionCard(title = "UI Builder, HUD & Popups", icon = AppIcons.Palette()) {
+        Text(
+            text = "Customize every toolbar, search bar placement, layout preset, side panel, floating bar, and popup visually or with CSS/JSON.",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.secondary
+        )
+        Button(
+            onClick = onOpenHudStudio,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("settings_open_hud_studio_button")
+        ) {
+            Text("Open UI & HUD Studio")
+        }
+        OutlinedButton(
+            onClick = onOpenPopupEditor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("settings_open_popup_editor_button")
+        ) {
+            Text("Open Live Popup Visual Editor")
+        }
+    }
+
     SettingsSectionCard(title = stringResource(R.string.settings_section_appearance), icon = AppIcons.Palette()) {
         Text("App Theme", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

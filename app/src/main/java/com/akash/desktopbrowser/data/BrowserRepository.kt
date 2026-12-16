@@ -23,6 +23,7 @@ import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.model.ShortcutItem
 import com.akash.desktopbrowser.model.SuggestionItem
 import com.akash.desktopbrowser.model.UserscriptItem
+import com.akash.desktopbrowser.hud.HudWorkspaceState
 import com.akash.desktopbrowser.security.SecurityUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -51,6 +52,7 @@ class BrowserRepository(context: Context) {
     val searchEngineRepository = SearchEngineRepository(settingsStore)
 
     val settingsFlow: Flow<BrowserSettings> = settingsStore.settingsFlow
+    val hudWorkspaceFlow: Flow<HudWorkspaceState> = settingsStore.hudWorkspaceFlow
     val selectedSearchEngineFlow = searchEngineRepository.selectedEngineFlow
 
     val foldersFlow: Flow<List<BookmarkFolder>> = dao.observeFolders().map { list ->
@@ -205,6 +207,10 @@ class BrowserRepository(context: Context) {
 
     suspend fun updateSettings(settings: BrowserSettings) {
         settingsStore.updateSettings(settings)
+    }
+
+    suspend fun updateHudWorkspace(workspace: HudWorkspaceState) {
+        settingsStore.updateHudWorkspace(workspace)
     }
 
     suspend fun saveFolder(folder: BookmarkFolder) = withContext(Dispatchers.IO) {

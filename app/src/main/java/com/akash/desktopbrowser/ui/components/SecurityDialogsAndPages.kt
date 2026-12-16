@@ -56,6 +56,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.akash.desktopbrowser.data.SitePermissionEntity
+import com.akash.desktopbrowser.hud.HudLayoutGeometry
+import com.akash.desktopbrowser.hud.HudPopupId
+import com.akash.desktopbrowser.hud.LocalHudProfile
+import com.akash.desktopbrowser.hud.LocalHudWorkspace
 import com.akash.desktopbrowser.model.DownloadItem
 import com.akash.desktopbrowser.model.HistoryClearRange
 import com.akash.desktopbrowser.security.SecurityUtils
@@ -443,8 +447,15 @@ fun SitePermissionPromptDialog(
         }
     }
 
+    val permPopup = LocalHudProfile.current.popup(HudPopupId.PERMISSION_DIALOG)
+    val workspace = LocalHudWorkspace.current
+    val permBg = HudLayoutGeometry.parseHexColorOrNull(permPopup.backgroundHex, workspace.themeVariables)
+        ?: MaterialTheme.colorScheme.surface
+
     AlertDialog(
         onDismissRequest = { onDecision(false, false) },
+        shape = RoundedCornerShape(permPopup.cornerRadiusDp.dp),
+        containerColor = permBg,
         icon = { Icon(AppIcons.AdminShield(), contentDescription = null) },
         title = { Text("Site Permission Request") },
         text = {

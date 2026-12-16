@@ -59,6 +59,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.akash.desktopbrowser.hud.HudLayoutGeometry
+import com.akash.desktopbrowser.hud.HudPopupId
+import com.akash.desktopbrowser.hud.LocalHudProfile
+import com.akash.desktopbrowser.hud.LocalHudWorkspace
 import com.akash.desktopbrowser.model.LinkContextTarget
 import com.akash.desktopbrowser.model.PageSourceState
 import com.akash.desktopbrowser.model.ReadLaterItem
@@ -583,8 +587,15 @@ fun UserscriptsDialog(
         console.log('Akash UserScript active on', location.href);
     """.trimIndent()
 
+    val extPopup = LocalHudProfile.current.popup(HudPopupId.EXTENSIONS)
+    val workspace = LocalHudWorkspace.current
+    val extBg = HudLayoutGeometry.parseHexColorOrNull(extPopup.backgroundHex, workspace.themeVariables)
+        ?: MaterialTheme.colorScheme.surface
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(extPopup.cornerRadiusDp.dp),
+        containerColor = extBg,
         title = { Text(if (showEditor) "Edit UserScript" else "UserScripts (${scripts.size})") },
         text = {
             if (showEditor) {
@@ -711,8 +722,15 @@ fun LinkContextMenuDialog(
     val primaryUrl = target.linkUrl?.takeIf { it.isNotBlank() } ?: target.imageUrl.orEmpty()
     val downloadableUrl = target.imageUrl?.takeIf { it.isNotBlank() } ?: primaryUrl
 
+    val ctxPopup = LocalHudProfile.current.popup(HudPopupId.CONTEXT_MENU)
+    val workspace = LocalHudWorkspace.current
+    val ctxBg = HudLayoutGeometry.parseHexColorOrNull(ctxPopup.backgroundHex, workspace.themeVariables)
+        ?: MaterialTheme.colorScheme.surface
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(ctxPopup.cornerRadiusDp.dp),
+        containerColor = ctxBg,
         title = {
             Text(
                 text = primaryUrl,

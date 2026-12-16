@@ -42,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -52,6 +53,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.akash.desktopbrowser.hud.HudLayoutGeometry
+import com.akash.desktopbrowser.hud.HudTargetId
+import com.akash.desktopbrowser.hud.LocalHudProfile
+import com.akash.desktopbrowser.hud.LocalHudWorkspace
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BrowserTab
 import com.akash.desktopbrowser.ui.theme.AppIcons
@@ -94,13 +99,20 @@ fun BrowserTabBar(
         stringResource(R.string.window_ctrl_restore)
     }
 
-    val tabBarHeight = if (isCompactChrome) 38.dp else 42.dp
+    val hudProfile = LocalHudProfile.current
+    val workspace = LocalHudWorkspace.current
+    val tabComp = hudProfile.component(HudTargetId.TAB_BAR)
+    val tabBarHeight = tabComp.heightDp.takeIf { it > 0 }?.coerceIn(30, 64)?.dp
+        ?: if (isCompactChrome) 38.dp else 42.dp
+    val tabBg = HudLayoutGeometry.parseHexColorOrNull(tabComp.backgroundHex, workspace.themeVariables)
+        ?: palette.tabStripBackground
 
     Surface(
         modifier = modifier
-            .fillMaxWidth()
-            .height(tabBarHeight),
-        color = palette.tabStripBackground
+            .fillMaxWidth((tabComp.widthPercent / 100f).coerceIn(0.4f, 1f))
+            .height(tabBarHeight)
+            .alpha(tabComp.opacity),
+        color = tabBg
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val collapseWindowControls = maxWidth < 480.dp

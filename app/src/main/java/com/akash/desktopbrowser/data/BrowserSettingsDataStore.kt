@@ -20,6 +20,8 @@ import com.akash.desktopbrowser.model.SearchEngine
 import com.akash.desktopbrowser.model.SitePermissionPolicy
 import com.akash.desktopbrowser.model.WallpaperScale
 import com.akash.desktopbrowser.model.WebsiteDarkMode
+import com.akash.desktopbrowser.hud.HudCodeEngine
+import com.akash.desktopbrowser.hud.HudWorkspaceState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -165,6 +167,22 @@ class BrowserSettingsDataStore(context: Context) {
         }
     }
 
+    val hudWorkspaceFlow: Flow<HudWorkspaceState> = dataStore.data
+        .catch { exception ->
+            if (exception is IOException) emit(emptyPreferences())
+            else throw exception
+        }
+        .map { prefs ->
+            HudCodeEngine.decodeWorkspaceSafe(prefs[KEY_HUD_WORKSPACE_JSON])
+        }
+
+    suspend fun updateHudWorkspace(workspace: HudWorkspaceState) {
+        val encoded = HudCodeEngine.exportWorkspaceToJson(workspace, pretty = false)
+        dataStore.edit { prefs ->
+            prefs[KEY_HUD_WORKSPACE_JSON] = encoded
+        }
+    }
+
     suspend fun updateFilterLastUpdatedTimestamp(timestampMs: Long) {
         dataStore.edit { prefs ->
             prefs[KEY_LAST_FILTER_UPDATE_MS] = timestampMs
@@ -228,6 +246,7 @@ class BrowserSettingsDataStore(context: Context) {
         private val KEY_CAMERA_POLICY = stringPreferencesKey("camera_permission_policy")
         private val KEY_MICROPHONE_POLICY = stringPreferencesKey("microphone_permission_policy")
         private val KEY_PROTECTED_CONTENT_POLICY = stringPreferencesKey("protected_content_policy")
+        private val KEY_HUD_WORKSPACE_JSON = stringPreferencesKey("hud_workspace_json")
 
         private fun defaultSoftwareRenderingForEnvironment(): Boolean {
             val hardware = Build.HARDWARE.orEmpty().lowercase()

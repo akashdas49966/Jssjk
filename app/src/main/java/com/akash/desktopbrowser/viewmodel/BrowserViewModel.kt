@@ -38,6 +38,7 @@ import com.akash.desktopbrowser.manager.BrowserTabManager
 import com.akash.desktopbrowser.manager.HistoryManager
 import com.akash.desktopbrowser.manager.IncognitoManager
 import com.akash.desktopbrowser.manager.ScreenshotManager
+import com.akash.desktopbrowser.model.AddressBarPosition
 import com.akash.desktopbrowser.model.AppThemeMode
 import com.akash.desktopbrowser.model.BookmarkItem
 import com.akash.desktopbrowser.model.BrowserConstants
@@ -61,6 +62,22 @@ import com.akash.desktopbrowser.model.UserscriptItem
 import com.akash.desktopbrowser.model.WebPageInfo
 import com.akash.desktopbrowser.model.WebsiteDarkMode
 import com.akash.desktopbrowser.navigation.NavigationController
+import com.akash.desktopbrowser.hud.ActionPlacement
+import com.akash.desktopbrowser.hud.BrowserLayoutProfile
+import com.akash.desktopbrowser.hud.HudActionId
+import com.akash.desktopbrowser.hud.HudActionItemConfig
+import com.akash.desktopbrowser.hud.HudCodeApplyResult
+import com.akash.desktopbrowser.hud.HudCodeEngine
+import com.akash.desktopbrowser.hud.HudHistoryController
+import com.akash.desktopbrowser.hud.HudPopupId
+import com.akash.desktopbrowser.hud.HudPositionSlot
+import com.akash.desktopbrowser.hud.HudPresetFactory
+import com.akash.desktopbrowser.hud.HudPresetType
+import com.akash.desktopbrowser.hud.HudProfileMode
+import com.akash.desktopbrowser.hud.HudTargetId
+import com.akash.desktopbrowser.hud.HudWorkspaceState
+import com.akash.desktopbrowser.hud.PopupHudConfig
+import com.akash.desktopbrowser.hud.SavedCustomLayout
 import com.akash.desktopbrowser.security.SecurityUtils
 import com.akash.desktopbrowser.security.UrlNavigationPolicy
 import com.example.R
@@ -104,7 +121,9 @@ enum class BrowserModal {
     USERSCRIPTS,
     TRANSLATE_PAGE,
     WEB_PAGE_INFO,
-    SCREENSHOTS
+    SCREENSHOTS,
+    HUD_EDITOR,
+    POPUP_EDITOR
 }
 
 data class FindInPageState(
@@ -349,6 +368,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _pendingPermanentDeniedPrompt = MutableStateFlow<String?>(null)
     val pendingPermanentDeniedPrompt: StateFlow<String?> = _pendingPermanentDeniedPrompt.asStateFlow()
+
+    private val hudHistory = HudHistoryController()
+    private val _hudWorkspace = MutableStateFlow(
+        HudPresetFactory.createPresetWorkspace(HudPresetType.STANDARD)
+    )
+    val hudWorkspace: StateFlow<HudWorkspaceState> = _hudWorkspace.asStateFlow()
+
+    private val _canHudUndo = MutableStateFlow(false)
+    val canHudUndo: StateFlow<Boolean> = _canHudUndo.asStateFlow()
+
+    private val _canHudRedo = MutableStateFlow(false)
+    val canHudRedo: StateFlow<Boolean> = _canHudRedo.asStateFlow()
 
     private val recentDownloadHostTimestamps = ConcurrentHashMap<String, Long>()
     private var requestedNotificationPermissionOnce = false
@@ -903,6 +934,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.seedDefaultsIfNeeded()
             val initialSettings = repository.settingsFlow.first()
+            val initialHud = repository.hudWorkspaceFlow.first()
+            _hudWorkspace.value = initialHud
             if (initialSettings.appLockEnabled) {
                 _isAppLocked.value = true
             }
@@ -1840,8 +1873,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
-        val next = transform(settings.value)
+        val prev = settings.value
+        val next = transform(prev)
         viewModelScope.launch { repository.updateSettings(next) }
+        if (next.addressBarPosition != prev.addressBarPosition) {
+            val targetSlot = if (next.addressBarPosition == AddressBarPosition.BOTTOM) {
+                HudPositionSlot.BOTTOM
+            } else {
+                HudPositionSlot.TOP
+            }
+            updateHudWorkspace(recordHistory = false) { w ->
+                w.copy(
+                    mobileProfile = w.mobileProfile.copy(
+                        searchBar = w.mobileProfile.searchBar.copy(positionSlot = targetSlot)
+                    ),
+                    desktopProfile = w.desktopProfile.copy(
+                        searchBar = w.desktopProfile.searchBar.copy(positionSlot = targetSlot)
+                    )
+                )
+            }
+        }
     }
 
     fun validateCustomSearchTemplate(template: String): CustomSearchValidation =
@@ -2555,6 +2606,181 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearToast() {
         _toastMessage.value = null
+    }
+
+    // --- Advanced HUD & UI Builder Actions ---
+
+    fun updateHudWorkspace(
+        recordHistory: Boolean = true,
+        transform: (HudWorkspaceState) -> HudWorkspaceState
+    ) {
+        val current = _hudWorkspace.value
+        val next = transform(current)
+        if (next == current) return
+        if (recordHistory) {
+            hudHistory.pushSnapshot(current)
+            syncUndoRedoFlags()
+        }
+        _hudWorkspace.value = next
+        viewModelScope.launch { repository.updateHudWorkspace(next) }
+    }
+
+    fun undoHudChange() {
+        val prev = hudHistory.undo(_hudWorkspace.value) ?: return
+        _hudWorkspace.value = prev
+        syncUndoRedoFlags()
+        viewModelScope.launch { repository.updateHudWorkspace(prev) }
+    }
+
+    fun redoHudChange() {
+        val next = hudHistory.redo(_hudWorkspace.value) ?: return
+        _hudWorkspace.value = next
+        syncUndoRedoFlags()
+        viewModelScope.launch { repository.updateHudWorkspace(next) }
+    }
+
+    fun applyHudPreset(preset: HudPresetType) {
+        updateHudWorkspace { cur ->
+            val fresh = HudPresetFactory.createPresetWorkspace(preset)
+            fresh.copy(
+                activeModeOverride = cur.activeModeOverride,
+                savedLayouts = cur.savedLayouts,
+                themeVariables = cur.themeVariables,
+                isLiveVisualEditMode = cur.isLiveVisualEditMode,
+                selectedEditTarget = cur.selectedEditTarget
+            )
+        }
+        _toastMessage.value = "Applied ${preset.label} layout preset"
+    }
+
+    fun resetActiveHudProfileToDefault() {
+        val isDesktopTarget = resolveEffectiveHudDesktop()
+        updateHudWorkspace { cur ->
+            val std = HudPresetFactory.createPresetProfile(HudPresetType.STANDARD, isDesktopTarget)
+            if (isDesktopTarget) cur.copy(desktopProfile = std) else cur.copy(mobileProfile = std)
+        }
+        _toastMessage.value = "Layout profile reset to Standard"
+    }
+
+    fun setHudProfileMode(mode: HudProfileMode) {
+        updateHudWorkspace(recordHistory = false) { it.copy(activeModeOverride = mode) }
+    }
+
+    fun setLiveVisualEditMode(enabled: Boolean, selectedTarget: HudTargetId? = null) {
+        _hudWorkspace.value = _hudWorkspace.value.copy(
+            isLiveVisualEditMode = enabled,
+            selectedEditTarget = if (enabled) selectedTarget else null
+        )
+        if (enabled) {
+            _activeModal.value = BrowserModal.NONE
+        }
+    }
+
+    fun selectHudEditTarget(target: HudTargetId?) {
+        _hudWorkspace.value = _hudWorkspace.value.copy(selectedEditTarget = target)
+    }
+
+    fun saveCurrentHudLayout(name: String) {
+        val trimmed = name.trim().ifBlank { "Custom Layout ${System.currentTimeMillis() % 1000}" }
+        updateHudWorkspace(recordHistory = false) { cur ->
+            val item = SavedCustomLayout(
+                id = UUID.randomUUID().toString(),
+                name = trimmed,
+                createdAtMs = System.currentTimeMillis(),
+                mobileProfile = cur.mobileProfile,
+                desktopProfile = cur.desktopProfile,
+                themeVariables = cur.themeVariables
+            )
+            cur.copy(savedLayouts = listOf(item) + cur.savedLayouts.take(19))
+        }
+        _toastMessage.value = "Saved layout \"$trimmed\""
+    }
+
+    fun loadSavedHudLayout(id: String) {
+        val match = _hudWorkspace.value.savedLayouts.firstOrNull { it.id == id } ?: return
+        updateHudWorkspace { cur ->
+            cur.copy(
+                selectedPreset = HudPresetType.CUSTOM,
+                mobileProfile = match.mobileProfile,
+                desktopProfile = match.desktopProfile,
+                themeVariables = match.themeVariables.ifEmpty { cur.themeVariables }
+            )
+        }
+        _toastMessage.value = "Loaded \"${match.name}\""
+    }
+
+    fun deleteSavedHudLayout(id: String) {
+        updateHudWorkspace(recordHistory = false) { cur ->
+            cur.copy(savedLayouts = cur.savedLayouts.filterNot { it.id == id })
+        }
+    }
+
+    fun updatePopupConfig(popupId: HudPopupId, isDesktopTarget: Boolean, config: PopupHudConfig) {
+        val clamped = config.clamped()
+        updateHudWorkspace { cur ->
+            if (isDesktopTarget) {
+                cur.copy(
+                    selectedPreset = HudPresetType.CUSTOM,
+                    desktopProfile = cur.desktopProfile.copy(
+                        popups = cur.desktopProfile.popups + (popupId to clamped)
+                    )
+                )
+            } else {
+                cur.copy(
+                    selectedPreset = HudPresetType.CUSTOM,
+                    mobileProfile = cur.mobileProfile.copy(
+                        popups = cur.mobileProfile.popups + (popupId to clamped)
+                    )
+                )
+            }
+        }
+    }
+
+    fun restorePopupDefault(popupId: HudPopupId, isDesktopTarget: Boolean) {
+        val defaults = HudPresetFactory.defaultPopups(isDesktopTarget, HudPresetType.STANDARD)
+        val defaultPopup = defaults[popupId] ?: PopupHudConfig(id = popupId)
+        updatePopupConfig(popupId, isDesktopTarget, defaultPopup)
+        _toastMessage.value = "Restored default style for ${popupId.label}"
+    }
+
+    fun openPopupVisualEditor(popupId: HudPopupId = HudPopupId.MAIN_MENU) {
+        _hudWorkspace.value = _hudWorkspace.value.copy(livePopupEditId = popupId)
+        openModal(BrowserModal.POPUP_EDITOR)
+    }
+
+    fun applyHudCode(rawCode: String, isDesktopTarget: Boolean): HudCodeApplyResult {
+        val result = HudCodeEngine.applyCodeToWorkspace(
+            rawCode = rawCode,
+            currentWorkspace = _hudWorkspace.value,
+            isDesktopTarget = isDesktopTarget
+        )
+        if (result.success && result.workspace != null) {
+            updateHudWorkspace { result.workspace }
+            _toastMessage.value = "Custom HUD design applied"
+        }
+        return result
+    }
+
+    fun exportHudConfigJson(): String = HudCodeEngine.exportWorkspaceToJson(_hudWorkspace.value, pretty = true)
+
+    fun importHudConfigJson(rawJson: String) {
+        val res = applyHudCode(rawJson, isDesktopTarget = resolveEffectiveHudDesktop())
+        if (!res.success) {
+            _toastMessage.value = res.errors.firstOrNull()?.message ?: "Invalid HUD configuration JSON"
+        } else {
+            _toastMessage.value = "HUD configuration imported"
+        }
+    }
+
+    private fun resolveEffectiveHudDesktop(): Boolean = when (_hudWorkspace.value.activeModeOverride) {
+        HudProfileMode.MOBILE -> false
+        HudProfileMode.DESKTOP -> true
+        HudProfileMode.AUTO -> !_windowControls.value.shouldUseCompactChrome
+    }
+
+    private fun syncUndoRedoFlags() {
+        _canHudUndo.value = hudHistory.canUndo
+        _canHudRedo.value = hudHistory.canRedo
     }
 
     fun onTrimMemory() {
